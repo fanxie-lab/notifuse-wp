@@ -17,6 +17,9 @@ class ListRepository {
 
 	public const PATH = '/api/lists.list';
 
+	/** @var array<int, ListDefinition>|\WP_Error|null */
+	private array|\WP_Error|null $cache = null;
+
 	public function __construct(
 		private Client $client,
 		private string $workspace_id
@@ -25,7 +28,18 @@ class ListRepository {
 	/**
 	 * @return array<int, ListDefinition>|WP_Error
 	 */
-	public function fetchAll() {
+	public function fetchAll(): array|WP_Error {
+		if ( null !== $this->cache ) {
+			return $this->cache;
+		}
+
+		return $this->cache = $this->fetchFromApi();
+	}
+
+	/**
+	 * @return array<int, ListDefinition>|WP_Error
+	 */
+	private function fetchFromApi(): array|WP_Error {
 		$response = $this->client->get( self::PATH, array( 'workspace_id' => $this->workspace_id ) );
 
 		if ( is_wp_error( $response ) ) {

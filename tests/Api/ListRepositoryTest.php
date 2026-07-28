@@ -111,4 +111,27 @@ class ListRepositoryTest extends WP_UnitTestCase {
 
 		$this->assertStringContainsString( 'workspace_id=ws_1', (string) $captured );
 	}
+
+	public function test_discovery_check_followed_by_fetch_costs_one_http_request(): void {
+		$calls = 0;
+
+		add_filter(
+			'pre_http_request',
+			static function () use ( &$calls ) {
+				++$calls;
+				return array(
+					'headers'  => array(),
+					'body'     => '{"lists":[{"id":"news","name":"Newsletter","is_public":true}]}',
+					'response' => array( 'code' => 200, 'message' => '' ),
+				);
+			}
+		);
+
+		$repository = $this->repository();
+
+		$this->assertTrue( $repository->supportsDiscovery() );
+		$this->assertCount( 1, $repository->fetchAll() );
+
+		$this->assertSame( 1, $calls, 'supportsDiscovery() + fetchAll() must issue a single HTTP request.' );
+	}
 }
