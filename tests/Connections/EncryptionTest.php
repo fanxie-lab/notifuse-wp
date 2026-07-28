@@ -45,4 +45,28 @@ class EncryptionTest extends WP_UnitTestCase {
 	public function test_empty_string_round_trips(): void {
 		$this->assertSame( '', $this->encryption->decrypt( $this->encryption->encrypt( '' ) ) );
 	}
+
+	public function test_is_available_is_true_with_the_sites_real_salts(): void {
+		$this->assertTrue( $this->encryption->isAvailable() );
+	}
+
+	public function test_is_available_is_false_when_salt_material_is_empty(): void {
+		$this->assertFalse( ( new Encryption( '' ) )->isAvailable() );
+	}
+
+	public function test_is_available_is_false_for_the_wordpress_placeholder(): void {
+		$this->assertFalse( ( new Encryption( 'put your unique phrase here' ) )->isAvailable() );
+	}
+
+	public function test_encrypt_throws_when_salts_are_unusable(): void {
+		$this->expectException( \RuntimeException::class );
+		( new Encryption( '' ) )->encrypt( 'nf_live_abc123XYZ' );
+	}
+
+	public function test_decrypt_throws_when_salts_are_unusable(): void {
+		// Test that decrypt throws RuntimeException with empty salts
+		$encrypted_msg = $this->encryption->encrypt( 'test' );
+		$this->expectException( \RuntimeException::class );
+		( new Encryption( '' ) )->decrypt( $encrypted_msg );
+	}
 }
