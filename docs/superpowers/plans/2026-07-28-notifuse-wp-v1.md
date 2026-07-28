@@ -18,7 +18,13 @@ Every task's requirements implicitly include this section.
 - **Text domain:** `notifuse-wp` on every user-facing string. No exceptions — retrofitting is the expensive part.
 - **Function/option/hook prefix:** `notifuse_` · **DB table:** `{$wpdb->prefix}notifuse_signups`
 - **License header:** GPL-2.0-or-later on the main plugin file
-- **Version floors:** PHP 8.0, WordPress 6.5. wp-env container pinned to PHP 8.2.
+- **Version floors:** PHP 8.2, WordPress 6.5. wp-env container pinned to PHP 8.2.
+  (Amended 2026-07-28 during Task 3: the plan originally said PHP 8.0, but the value
+  objects use `readonly` promoted properties, which require PHP 8.1+. PHP 8.0 and 8.1
+  are both EOL; 8.2 matches the container, so dev and production run identical PHP.)
+- **Composer must resolve for the container, not the host:** `config.platform.php` is
+  pinned to `8.2`. Without it, `composer install` on a host running a newer PHP resolves
+  dev dependencies that cannot parse at runtime.
 - **Plugin slug / folder inside container:** `notifuse-wp`
 - **All output escaped** (`esc_html`, `esc_attr`, `esc_url`, `wp_kses_post`). **All SQL via `$wpdb->prepare`.** **All input sanitized.**
 - **Block CSS ships layout only** — flex, gap, wrap. No colors, radii, borders, or font declarations. This is what makes Blocksy compatibility work.

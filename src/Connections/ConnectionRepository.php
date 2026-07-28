@@ -33,7 +33,7 @@ class ConnectionRepository {
 
 			try {
 				$row['api_key'] = $this->encryption->decrypt( (string) ( $row['api_key'] ?? '' ) ) ?? '';
-			} catch ( \RuntimeException $e ) {
+			} catch ( \RuntimeException ) {
 				// Unusable site salts. Surface this in the UI via
 				// Encryption::isAvailable() rather than fataling every
 				// admin screen that lists connections.

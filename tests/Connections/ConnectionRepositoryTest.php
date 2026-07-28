@@ -116,7 +116,10 @@ class ConnectionRepositoryTest extends WP_UnitTestCase {
 	}
 
 	public function test_unusable_salts_yield_an_empty_key_rather_than_a_fatal(): void {
-		$repo = new ConnectionRepository( new Encryption( '' ) );
+		// Real ciphertext from a WORKING Encryption, so decrypt() gets past its
+		// length guard and actually reaches key() — which then throws because
+		// the reading instance has unusable salts.
+		$ciphertext = ( new Encryption( 'a-valid-salt-string-for-this-test' ) )->encrypt( 'nf_live_secret' );
 
 		update_option(
 			'notifuse_connections',
@@ -126,11 +129,28 @@ class ConnectionRepositoryTest extends WP_UnitTestCase {
 					'label'        => 'Broken',
 					'base_url'     => 'https://mail.example.com',
 					'workspace_id' => 'ws_1',
-					'api_key'      => 'whatever',
+					'api_key'      => $ciphertext,
 				),
 			)
 		);
 
+		$repo = new ConnectionRepository( new Encryption( '' ) );
+
 		$this->assertSame( '', $repo->find( 'conn_x' )->api_key );
+	}
+
+	public function test_saving_with_a_blank_id_generates_one(): void {
+		$saved = $this->repo->save(
+			new Connection(
+				id: '',
+				label: 'Generated',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_abc',
+				api_key: 'k'
+			)
+		);
+
+		$this->assertStringStartsWith( 'conn_', $saved->id );
+		$this->assertNotNull( $this->repo->find( $saved->id ) );
 	}
 }
