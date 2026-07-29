@@ -20,6 +20,10 @@ class OutcomeResolver {
 	public const ENDPOINT_PUBLIC        = 'public';
 	public const ENDPOINT_AUTHENTICATED = 'authenticated';
 
+	public const STATUS_UNSUBSCRIBED = 'unsubscribed';
+	public const STATUS_BOUNCED      = 'bounced';
+	public const STATUS_COMPLAINED   = 'complained';
+
 	/**
 	 * Public lists go through the unauthenticated endpoint so that
 	 * Notifuse's own double opt-in handling stays in force.
@@ -28,9 +32,31 @@ class OutcomeResolver {
 		return $is_public ? self::ENDPOINT_PUBLIC : self::ENDPOINT_AUTHENTICATED;
 	}
 
-	public function resolve( bool $already_known, bool $is_public, bool $is_double_optin ): string {
-		if ( $already_known ) {
-			return self::OUTCOME_ALREADY;
+	/**
+	 * @param string|null $known_status Status we last stored for this pairing, if any.
+	 */
+	public function resolve( ?string $known_status, bool $is_public, bool $is_double_optin ): string {
+		// Verified against Notifuse's list_service.go: a re-submission behaves
+		// differently depending on the contact's current status, so our message
+		// has to follow suit rather than assuming "seen before" means "done".
+		switch ( $known_status ) {
+			case self::OUTCOME_ACTIVE:
+				// Notifuse no-ops. They really are already subscribed.
+				return self::OUTCOME_ALREADY;
+
+			case self::OUTCOME_PENDING:
+				// Notifuse re-sends the confirmation email, so say so.
+				return self::OUTCOME_PENDING;
+
+			case self::STATUS_UNSUBSCRIBED:
+				// Notifuse forces double opt-in on re-subscribe.
+				return self::OUTCOME_PENDING;
+
+			case self::STATUS_BOUNCED:
+			case self::STATUS_COMPLAINED:
+				// Notifuse hard-blocks these; no email will arrive. Stay neutral
+				// rather than promising a confirmation or leaking deliverability.
+				return self::OUTCOME_ALREADY;
 		}
 
 		if ( $is_public && $is_double_optin ) {

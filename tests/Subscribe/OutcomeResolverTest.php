@@ -28,7 +28,7 @@ class OutcomeResolverTest extends WP_UnitTestCase {
 			foreach ( array( true, false ) as $double_optin ) {
 				$this->assertSame(
 					OutcomeResolver::OUTCOME_ALREADY,
-					$this->resolver->resolve( true, $is_public, $double_optin )
+					$this->resolver->resolve( 'active', $is_public, $double_optin )
 				);
 			}
 		}
@@ -37,14 +37,14 @@ class OutcomeResolverTest extends WP_UnitTestCase {
 	public function test_public_list_with_double_optin_is_pending(): void {
 		$this->assertSame(
 			OutcomeResolver::OUTCOME_PENDING,
-			$this->resolver->resolve( false, true, true )
+			$this->resolver->resolve( null, true, true )
 		);
 	}
 
 	public function test_public_list_without_double_optin_is_active(): void {
 		$this->assertSame(
 			OutcomeResolver::OUTCOME_ACTIVE,
-			$this->resolver->resolve( false, true, false )
+			$this->resolver->resolve( null, true, false )
 		);
 	}
 
@@ -52,14 +52,14 @@ class OutcomeResolverTest extends WP_UnitTestCase {
 		// The authenticated endpoint always bypasses confirmation.
 		$this->assertSame(
 			OutcomeResolver::OUTCOME_ACTIVE,
-			$this->resolver->resolve( false, false, true )
+			$this->resolver->resolve( null, false, true )
 		);
 	}
 
 	public function test_private_list_without_double_optin_is_active(): void {
 		$this->assertSame(
 			OutcomeResolver::OUTCOME_ACTIVE,
-			$this->resolver->resolve( false, false, false )
+			$this->resolver->resolve( null, false, false )
 		);
 	}
 
@@ -69,5 +69,36 @@ class OutcomeResolverTest extends WP_UnitTestCase {
 		$this->assertFalse( $this->resolver->bypassesConfirmation( true, true ) );
 		$this->assertFalse( $this->resolver->bypassesConfirmation( false, false ) );
 		$this->assertFalse( $this->resolver->bypassesConfirmation( true, false ) );
+	}
+
+	public function test_a_pending_contact_resubmitting_is_told_to_check_their_inbox(): void {
+		$this->assertSame(
+			OutcomeResolver::OUTCOME_PENDING,
+			$this->resolver->resolve( 'pending', true, true )
+		);
+	}
+
+	public function test_an_active_contact_resubmitting_is_told_they_are_already_subscribed(): void {
+		$this->assertSame(
+			OutcomeResolver::OUTCOME_ALREADY,
+			$this->resolver->resolve( 'active', true, true )
+		);
+	}
+
+	public function test_an_unsubscribed_contact_resubscribing_gets_double_optin(): void {
+		$this->assertSame(
+			OutcomeResolver::OUTCOME_PENDING,
+			$this->resolver->resolve( 'unsubscribed', true, true )
+		);
+	}
+
+	public function test_bounced_and_complained_contacts_are_not_promised_an_email(): void {
+		$this->assertSame( OutcomeResolver::OUTCOME_ALREADY, $this->resolver->resolve( 'bounced', true, true ) );
+		$this->assertSame( OutcomeResolver::OUTCOME_ALREADY, $this->resolver->resolve( 'complained', true, true ) );
+	}
+
+	public function test_an_unknown_status_falls_through_to_the_list_flags(): void {
+		$this->assertSame( OutcomeResolver::OUTCOME_PENDING, $this->resolver->resolve( null, true, true ) );
+		$this->assertSame( OutcomeResolver::OUTCOME_ACTIVE, $this->resolver->resolve( null, true, false ) );
 	}
 }

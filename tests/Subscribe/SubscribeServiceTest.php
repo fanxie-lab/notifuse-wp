@@ -157,14 +157,26 @@ class SubscribeServiceTest extends WP_UnitTestCase {
 		$this->assertArrayNotHasKey( 'last_name', $body['contact'] );
 	}
 
-	public function test_a_repeat_submission_yields_already(): void {
+	public function test_a_repeat_submission_by_a_pending_contact_re_offers_confirmation(): void {
 		$this->fakeResponse( 200, '{"success":true}' );
 
 		$this->service()->subscribe( $this->input() );
 		$result = $this->service()->subscribe( $this->input() );
 
-		$this->assertSame( OutcomeResolver::OUTCOME_ALREADY, $result->outcome );
+		$this->assertSame( OutcomeResolver::OUTCOME_PENDING, $result->outcome );
 		$this->assertSame( 1, $this->table->count() );
+	}
+
+	public function test_a_repeat_submission_by_an_active_contact_yields_already(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$first = $this->service()->subscribe( $this->input() );
+		$this->table->updateStatus( $first->signup_id, 'active' );
+
+		$this->assertSame(
+			OutcomeResolver::OUTCOME_ALREADY,
+			$this->service()->subscribe( $this->input() )->outcome
+		);
 	}
 
 	public function test_a_repeat_submission_does_not_overwrite_the_stored_status(): void {

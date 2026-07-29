@@ -77,7 +77,7 @@ class SubscribeService {
 			);
 		}
 
-		$already = $this->table->exists( $connection->id, $list->id, $email );
+		$known_status = $this->table->statusFor( $connection->id, $list->id, $email );
 
 		$contact = array( 'email' => $email );
 		foreach ( array( 'first_name', 'last_name' ) as $field ) {
@@ -131,7 +131,7 @@ class SubscribeService {
 			);
 		}
 
-		$outcome = $this->resolver->resolve( $already, $list->is_public, $list->is_double_optin );
+		$outcome = $this->resolver->resolve( $known_status, $list->is_public, $list->is_double_optin );
 
 		$signup_id = $this->table->record(
 			$base_row + array(

@@ -128,6 +128,22 @@ class SignupTableTest extends WP_UnitTestCase {
 		$this->assertFalse( $this->table->exists( 'conn_a', 'news', 'nobody@example.com' ) );
 	}
 
+	public function test_status_for_returns_the_stored_status(): void {
+		$this->table->record( $this->row( array( 'status' => 'active' ) ) );
+
+		$this->assertSame( 'active', $this->table->statusFor( 'conn_a', 'news', 'PERSON@example.com' ) );
+	}
+
+	public function test_status_for_returns_null_when_there_is_no_row(): void {
+		$this->assertNull( $this->table->statusFor( 'conn_a', 'news', 'nobody@example.com' ) );
+	}
+
+	public function test_status_for_returns_null_when_the_status_is_unknown(): void {
+		$this->table->record( $this->row( array( 'status' => null, 'submit_state' => 'failed' ) ) );
+
+		$this->assertNull( $this->table->statusFor( 'conn_a', 'news', 'person@example.com' ) );
+	}
+
 	public function test_failed_submissions_are_still_recorded(): void {
 		$id = $this->table->record(
 			$this->row(

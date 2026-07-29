@@ -195,6 +195,30 @@ class SignupTable {
 	}
 
 	/**
+	 * Stored Notifuse status for a pairing, or null when we have no row.
+	 *
+	 * Distinct from exists(): the submit path needs to know WHICH status we
+	 * last saw, because a pending contact re-submitting causes Notifuse to
+	 * re-send the confirmation email rather than doing nothing.
+	 */
+	public function statusFor( string $connection_id, string $list_id, string $email ): ?string {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
+		$status = $wpdb->get_var(
+			$wpdb->prepare(
+				'SELECT status FROM ' . $this->tableName()
+					. ' WHERE connection_id = %s AND list_id = %s AND email_hash = %s',
+				$connection_id,
+				$list_id,
+				self::hashEmail( $email )
+			)
+		);
+
+		return null === $status || '' === $status ? null : (string) $status;
+	}
+
+	/**
 	 * @return array<string, mixed>|null
 	 */
 	public function find( int $id ): ?array {
