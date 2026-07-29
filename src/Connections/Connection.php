@@ -22,6 +22,7 @@ class Connection {
 
 	/**
 	 * @param array<int, array<string, mixed>> $lists_cache
+	 * @param array<string, string>            $custom_field_labels
 	 */
 	public function __construct(
 		public readonly string $id,
@@ -30,7 +31,8 @@ class Connection {
 		public readonly string $workspace_id,
 		public readonly string $api_key,
 		public readonly array $lists_cache = array(),
-		public readonly int $cached_at = 0
+		public readonly int $cached_at = 0,
+		public readonly array $custom_field_labels = array()
 	) {}
 
 	/**
@@ -38,13 +40,14 @@ class Connection {
 	 */
 	public function toArray(): array {
 		return array(
-			'id'           => $this->id,
-			'label'        => $this->label,
-			'base_url'     => $this->base_url,
-			'workspace_id' => $this->workspace_id,
-			'api_key'      => $this->api_key,
-			'lists_cache'  => $this->lists_cache,
-			'cached_at'    => $this->cached_at,
+			'id'                  => $this->id,
+			'label'               => $this->label,
+			'base_url'            => $this->base_url,
+			'workspace_id'        => $this->workspace_id,
+			'api_key'             => $this->api_key,
+			'lists_cache'         => $this->lists_cache,
+			'cached_at'           => $this->cached_at,
+			'custom_field_labels' => $this->custom_field_labels,
 		);
 	}
 
@@ -59,7 +62,8 @@ class Connection {
 			workspace_id: (string) ( $data['workspace_id'] ?? '' ),
 			api_key: (string) ( $data['api_key'] ?? '' ),
 			lists_cache: is_array( $data['lists_cache'] ?? null ) ? $data['lists_cache'] : array(),
-			cached_at: (int) ( $data['cached_at'] ?? 0 )
+			cached_at: (int) ( $data['cached_at'] ?? 0 ),
+			custom_field_labels: is_array( $data['custom_field_labels'] ?? null ) ? $data['custom_field_labels'] : array()
 		);
 	}
 
@@ -76,7 +80,30 @@ class Connection {
 			workspace_id: $this->workspace_id,
 			api_key: $this->api_key,
 			lists_cache: $lists,
-			cached_at: $cached_at
+			cached_at: $cached_at,
+			custom_field_labels: $this->custom_field_labels
+		);
+	}
+
+	/**
+	 * Copy with a refreshed custom field label map.
+	 *
+	 * Separate from withLists() because label discovery and list discovery
+	 * fail independently: a Notifuse version without `workspaces.get` must
+	 * still be able to refresh its lists, and vice versa.
+	 *
+	 * @param array<string, string> $labels
+	 */
+	public function withCustomFieldLabels( array $labels ): self {
+		return new self(
+			id: $this->id,
+			label: $this->label,
+			base_url: $this->base_url,
+			workspace_id: $this->workspace_id,
+			api_key: $this->api_key,
+			lists_cache: $this->lists_cache,
+			cached_at: $this->cached_at,
+			custom_field_labels: $labels
 		);
 	}
 

@@ -255,4 +255,67 @@ class ListsControllerTest extends WP_UnitTestCase {
 			$this->assertNotEmpty( $connection['lists'], 'A failed refresh must not clear the cache.' );
 		}
 	}
+
+	public function test_the_payload_exposes_the_custom_field_labels(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+
+		( new ConnectionRepository( new Encryption() ) )->save(
+			new Connection(
+				id: 'conn_labels',
+				label: 'Test',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'secret-key',
+				custom_field_labels: array( 'custom_string_1' => 'Company' )
+			)
+		);
+
+		$response = rest_do_request( new WP_REST_Request( 'GET', '/notifuse/v1/connections' ) );
+
+		$row = current(
+			array_filter( $response->get_data(), static fn( array $c ): bool => 'conn_labels' === $c['id'] )
+		);
+
+		$this->assertSame( array( 'custom_string_1' => 'Company' ), $row['custom_field_labels'] );
+	}
+
+	public function test_a_refresh_also_populates_custom_field_labels(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		add_filter(
+			'pre_http_request',
+			static function ( $preempt, $parsed_args, string $url ) {
+				if ( str_contains( $url, 'workspaces.get' ) ) {
+					return array(
+						'headers'  => array(),
+						'body'     => wp_json_encode(
+							array(
+								'workspace' => array(
+									'settings' => array(
+										'custom_field_labels' => array( 'custom_string_2' => 'Referral source' ),
+									),
+								),
+							)
+						),
+						'response' => array( 'code' => 200, 'message' => '' ),
+					);
+				}
+
+				return array(
+					'headers'  => array(),
+					'body'     => '{"lists":[{"id":"fresh","name":"Fresh","is_public":false,"is_double_optin":false}]}',
+					'response' => array( 'code' => 200, 'message' => '' ),
+				);
+			},
+			10,
+			3
+		);
+
+		$request = new WP_REST_Request( 'GET', '/notifuse/v1/connections' );
+		$request->set_param( 'refresh', true );
+
+		$data = rest_get_server()->dispatch( $request )->get_data();
+
+		$this->assertSame( array( 'custom_string_2' => 'Referral source' ), $data[0]['custom_field_labels'] );
+	}
 }

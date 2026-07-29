@@ -5,6 +5,7 @@ namespace Notifuse\WP\Rest;
 
 use Notifuse\WP\Api\Client;
 use Notifuse\WP\Api\ListRepository;
+use Notifuse\WP\Api\WorkspaceRepository;
 use Notifuse\WP\Connections\Connection;
 use Notifuse\WP\Connections\ConnectionRepository;
 use WP_REST_Request;
@@ -65,11 +66,12 @@ class ListsController {
 			}
 
 			$payload[] = array(
-				'id'                 => $connection->id,
-				'label'              => $connection->label,
-				'workspace_id'       => $connection->workspace_id,
-				'supports_discovery' => $supports_discovery,
-				'lists'              => array_values(
+				'id'                  => $connection->id,
+				'label'               => $connection->label,
+				'workspace_id'        => $connection->workspace_id,
+				'supports_discovery'  => $supports_discovery,
+				'custom_field_labels' => $connection->custom_field_labels,
+				'lists'               => array_values(
 					array_map(
 						static fn( array $list ): array => array(
 							'id'              => (string) ( $list['id'] ?? '' ),
@@ -102,11 +104,23 @@ class ListsController {
 		}
 
 		// The editor's refresh must not delete hand-entered lists either.
-		return $this->connections->save(
-			$connection->withDiscoveredLists(
-				array_map( static fn( $list ): array => $list->toArray(), $lists ),
-				time()
-			)
+		$refreshed = $connection->withDiscoveredLists(
+			array_map( static fn( $list ): array => $list->toArray(), $lists ),
+			time()
 		);
+
+		// Labels are a display hint, so a failure here is silent: the editor
+		// falls back to bare slot names and nothing else changes. Never let
+		// this turn a working refresh into a failed one.
+		$labels = ( new WorkspaceRepository(
+			new Client( $connection->base_url, $connection->api_key ),
+			$connection->workspace_id
+		) )->customFieldLabels();
+
+		if ( ! is_wp_error( $labels ) ) {
+			$refreshed = $refreshed->withCustomFieldLabels( $labels );
+		}
+
+		return $this->connections->save( $refreshed );
 	}
 }

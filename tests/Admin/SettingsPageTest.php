@@ -47,6 +47,24 @@ class SettingsPageTest extends WP_UnitTestCase {
 		);
 	}
 
+	/**
+	 * Fakes distinct responses for lists.list and workspaces.get, so a test
+	 * can exercise the label-discovery call independently of list discovery.
+	 *
+	 * @param array<string, mixed> $lists_response
+	 * @param array<string, mixed> $workspace_response
+	 */
+	private function fakeResponsePerEndpoint( array $lists_response, array $workspace_response ): void {
+		add_filter(
+			'pre_http_request',
+			static function ( $preempt, $parsed_args, string $url ) use ( $lists_response, $workspace_response ) {
+				return str_contains( $url, 'workspaces.get' ) ? $workspace_response : $lists_response;
+			},
+			10,
+			3
+		);
+	}
+
 	public function test_https_urls_are_accepted(): void {
 		$this->assertTrue( $this->page->validateBaseUrl( 'https://mail.example.com', false ) );
 	}
@@ -100,6 +118,74 @@ class SettingsPageTest extends WP_UnitTestCase {
 		$this->assertTrue( $result['ok'] );
 		$this->assertSame( 2, $result['lists'] );
 		$this->assertTrue( $result['supports_discovery'] );
+	}
+
+	public function test_a_successful_connection_test_also_caches_custom_field_labels(): void {
+		$this->fakeResponsePerEndpoint(
+			array(
+				'headers'  => array(),
+				'body'     => '{"lists":[]}',
+				'response' => array( 'code' => 200, 'message' => '' ),
+			),
+			array(
+				'headers'  => array(),
+				'body'     => wp_json_encode(
+					array(
+						'workspace' => array(
+							'settings' => array(
+								'custom_field_labels' => array( 'custom_string_1' => 'Company' ),
+							),
+						),
+					)
+				),
+				'response' => array( 'code' => 200, 'message' => '' ),
+			)
+		);
+
+		$this->page->testConnection( $this->connection() );
+
+		$saved = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_test' );
+
+		$this->assertSame( array( 'custom_string_1' => 'Company' ), $saved->custom_field_labels );
+	}
+
+	public function test_a_failed_label_discovery_does_not_fail_the_test_or_touch_the_cached_labels(): void {
+		( new ConnectionRepository( new Encryption() ) )->save(
+			new Connection(
+				id: 'conn_test',
+				label: 'Test',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'secret-key',
+				custom_field_labels: array( 'custom_string_1' => 'Company' )
+			)
+		);
+
+		$this->fakeResponsePerEndpoint(
+			array(
+				'headers'  => array(),
+				'body'     => '{"lists":[{"id":"a","name":"A"}]}',
+				'response' => array( 'code' => 200, 'message' => '' ),
+			),
+			array(
+				'headers'  => array(),
+				'body'     => 'not found',
+				'response' => array( 'code' => 404, 'message' => '' ),
+			)
+		);
+
+		$result = $this->page->testConnection(
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_test' )
+		);
+
+		$this->assertTrue( $result['ok'], 'A label-discovery failure must not fail an otherwise working connection test.' );
+
+		$saved = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_test' );
+		$this->assertSame(
+			array( 'custom_string_1' => 'Company' ),
+			$saved->custom_field_labels,
+			'A label-discovery failure must leave the previously cached labels untouched.'
+		);
 	}
 
 	public function test_a_bad_key_is_reported_specifically(): void {
@@ -501,5 +587,42 @@ class SettingsPageTest extends WP_UnitTestCase {
 
 		$this->assertStringNotContainsString( 'name="api_key" class="regular-text" required', $html );
 		$this->assertStringContainsString( 'leave this blank to keep the stored key', $html );
+	}
+
+	public function test_editing_a_connection_label_does_not_drop_custom_field_labels(): void {
+		$connections = new ConnectionRepository( new Encryption() );
+
+		$existing = $connections->save(
+			new Connection(
+				id: 'conn_edit',
+				label: 'Before',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'secret-key',
+				custom_field_labels: array( 'custom_string_1' => 'Company' )
+			)
+		);
+
+		add_filter(
+			'pre_http_request',
+			static fn() => new \WP_Error( 'http_request_failed', 'down' ),
+			10,
+			3
+		);
+
+		$this->page->saveConnection(
+			array(
+				'id'           => $existing->id,
+				'label'        => 'After',
+				'base_url'     => 'https://mail.example.com',
+				'workspace_id' => 'ws_1',
+				'api_key'      => '',
+			)
+		);
+
+		$this->assertSame(
+			array( 'custom_string_1' => 'Company' ),
+			$connections->find( $existing->id )->custom_field_labels
+		);
 	}
 }

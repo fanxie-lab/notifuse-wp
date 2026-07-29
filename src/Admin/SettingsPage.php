@@ -6,6 +6,7 @@ namespace Notifuse\WP\Admin;
 use Notifuse\WP\Api\Client;
 use Notifuse\WP\Api\ListDefinition;
 use Notifuse\WP\Api\ListRepository;
+use Notifuse\WP\Api\WorkspaceRepository;
 use Notifuse\WP\Connections\Connection;
 use Notifuse\WP\Connections\ConnectionRepository;
 use Notifuse\WP\Connections\Encryption;
@@ -132,12 +133,24 @@ class SettingsPage {
 		// withDiscoveredLists(), not withLists(): this runs on every save,
 		// including a plain label edit, so an unconditional replace here would
 		// delete any hand-entered list discovery cannot see.
-		$this->connections->save(
-			$connection->withDiscoveredLists(
-				array_map( static fn( $list ): array => $list->toArray(), $lists ),
-				time()
-			)
+		$refreshed = $connection->withDiscoveredLists(
+			array_map( static fn( $list ): array => $list->toArray(), $lists ),
+			time()
 		);
+
+		// Labels are a display hint, so a failure here is silent: the editor
+		// falls back to bare slot names and nothing else changes. Never let
+		// this turn a working connection test into a failed one.
+		$labels = ( new WorkspaceRepository(
+			new Client( $connection->base_url, $connection->api_key ),
+			$connection->workspace_id
+		) )->customFieldLabels();
+
+		if ( ! is_wp_error( $labels ) ) {
+			$refreshed = $refreshed->withCustomFieldLabels( $labels );
+		}
+
+		$this->connections->save( $refreshed );
 
 		return array(
 			'ok'      => true,
@@ -226,7 +239,8 @@ class SettingsPage {
 				// meaning one mistyped key, one brief outage, or one instance
 				// without lists.list takes every live form on the site offline.
 				lists_cache: null !== $existing ? $existing->lists_cache : array(),
-				cached_at: null !== $existing ? $existing->cached_at : 0
+				cached_at: null !== $existing ? $existing->cached_at : 0,
+				custom_field_labels: null !== $existing ? $existing->custom_field_labels : array()
 			)
 		);
 

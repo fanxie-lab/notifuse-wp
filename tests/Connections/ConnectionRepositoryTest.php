@@ -153,4 +153,59 @@ class ConnectionRepositoryTest extends WP_UnitTestCase {
 		$this->assertStringStartsWith( 'conn_', $saved->id );
 		$this->assertNotNull( $this->repo->find( $saved->id ) );
 	}
+
+	public function test_custom_field_labels_round_trip_through_storage(): void {
+		$saved = $this->repo->save(
+			new Connection(
+				id: 'conn_labels',
+				label: 'Test',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'secret-key',
+				custom_field_labels: array( 'custom_string_1' => 'Company' )
+			)
+		);
+
+		$this->assertSame(
+			array( 'custom_string_1' => 'Company' ),
+			$this->repo->find( $saved->id )->custom_field_labels
+		);
+	}
+
+	public function test_a_connection_stored_before_labels_existed_still_loads(): void {
+		update_option(
+			ConnectionRepository::OPTION,
+			array(
+				'conn_old' => array(
+					'id'           => 'conn_old',
+					'label'        => 'Legacy',
+					'base_url'     => 'https://mail.example.com',
+					'workspace_id' => 'ws_1',
+					'api_key'      => ( new Encryption() )->encrypt( 'secret-key' ),
+					'lists_cache'  => array(),
+					'cached_at'    => 0,
+				),
+			),
+			false
+		);
+
+		$this->assertSame( array(), $this->repo->find( 'conn_old' )->custom_field_labels );
+	}
+
+	public function test_saving_preserves_labels_the_caller_passed_through(): void {
+		$connection = $this->repo->save(
+			new Connection(
+				id: 'conn_keep',
+				label: 'Test',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'secret-key',
+				custom_field_labels: array( 'custom_string_2' => 'Referral' )
+			)
+		);
+
+		$refreshed = $this->repo->save( $connection->withLists( array(), time() ) );
+
+		$this->assertSame( array( 'custom_string_2' => 'Referral' ), $refreshed->custom_field_labels );
+	}
 }

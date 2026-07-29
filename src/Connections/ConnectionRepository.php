@@ -58,7 +58,8 @@ class ConnectionRepository {
 			workspace_id: $connection->workspace_id,
 			api_key: $connection->api_key,
 			lists_cache: $connection->lists_cache,
-			cached_at: $connection->cached_at
+			cached_at: $connection->cached_at,
+			custom_field_labels: $connection->custom_field_labels
 		);
 
 		$stored = get_option( self::OPTION, array() );
