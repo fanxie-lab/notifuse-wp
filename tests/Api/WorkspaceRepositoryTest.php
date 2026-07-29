@@ -54,8 +54,19 @@ class WorkspaceRepositoryTest extends WP_UnitTestCase {
 
 		$this->repository()->customFieldLabels();
 
-		$this->assertStringContainsString( '/api/workspaces.get', $this->urls[0] );
-		$this->assertStringContainsString( 'id=ws_1', $this->urls[0] );
+		$path = (string) wp_parse_url( $this->urls[0], PHP_URL_PATH );
+		$this->assertSame( '/api/workspaces.get', $path );
+
+		$query = array();
+		parse_str( (string) wp_parse_url( $this->urls[0], PHP_URL_QUERY ), $query );
+
+		// The parameter is `id`, not `workspace_id`: a plain substring check
+		// on the URL would pass for either, since "workspace_id=ws_1"
+		// contains "id=ws_1" as a literal substring. Asserting the absence
+		// of `workspace_id` pins the distinction.
+		$this->assertArrayHasKey( 'id', $query );
+		$this->assertSame( 'ws_1', $query['id'] );
+		$this->assertArrayNotHasKey( 'workspace_id', $query );
 	}
 
 	public function test_labels_for_unsupported_slot_families_are_discarded(): void {
