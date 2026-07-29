@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "notifuse/signup",
+  "title": "Notifuse Signup",
+  "category": "widgets",
+  "icon": "email",
+  "description": "An email signup form that subscribes visitors to a Notifuse list.",
+  "textdomain": "notifuse-wp",
+  "supports": {
+    "html": false,
+    "color": { "background": true, "text": true, "link": true },
+    "typography": {
+      "fontSize": true,
+      "lineHeight": true,
+      "__experimentalFontFamily": true
+    },
+    "spacing": {
+      "padding": true,
+      "margin": true,
+      "blockGap": true
+    },
+    "__experimentalBorder": {
+      "color": true,
+      "radius": true,
+      "style": true,
+      "width": true
+    }
+  },
+  "attributes": {
+    "connectionId":     { "type": "string", "default": "" },
+    "listId":           { "type": "string", "default": "" },
+    "showFirstName":    { "type": "boolean", "default": false },
+    "showLastName":     { "type": "boolean", "default": false },
+    "emailLabel":       { "type": "string", "default": "Email" },
+    "emailPlaceholder": { "type": "string", "default": "you@example.com" },
+    "firstNameLabel":   { "type": "string", "default": "First name" },
+    "lastNameLabel":    { "type": "string", "default": "Last name" },
+    "submitLabel":      { "type": "string", "default": "Subscribe" },
+    "messagePending":   { "type": "string", "default": "Almost there — check your inbox to confirm your subscription." },
+    "messageActive":    { "type": "string", "default": "You're subscribed. Welcome!" },
+    "messageAlready":   { "type": "string", "default": "You're already on this list." },
+    "messageError":     { "type": "string", "default": "Something went wrong. Please try again." },
+    "styleMode":        { "type": "string", "default": "inherit" }
+  },
+  "editorScript": "file:../../build/editor.js",
+  "style": "file:../../build/style-editor.css",
+  "viewScript": "file:../../build/view.js",
+  "render": "file:./render.php"
+}

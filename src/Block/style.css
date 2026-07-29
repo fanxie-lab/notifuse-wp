@@ -1,0 +1,59 @@
+/**
+ * Layout only. No colors, borders, radii, or font declarations —
+ * the active theme styles inputs and buttons, and we deliberately
+ * do not override it. See spec section 6.
+ */
+.wp-block-notifuse-signup__form {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--wp--style--block-gap, 0.75em);
+	align-items: flex-end;
+}
+
+.wp-block-notifuse-signup__field {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 12em;
+	min-width: 0;
+}
+
+.wp-block-notifuse-signup__honeypot {
+	position: absolute !important;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(1px, 1px, 1px, 1px);
+	white-space: nowrap;
+}
+
+.wp-block-notifuse-signup__message[hidden] {
+	display: none;
+}
+
+.wp-block-notifuse-signup__form.is-busy {
+	opacity: 0.6;
+	pointer-events: none;
+}
+
+/**
+ * Opt-in baseline for themes that style nothing at all.
+ * Only applied when the author explicitly chooses it.
+ */
+.wp-block-notifuse-signup.is-style-baseline input {
+	padding: 0.5em 0.75em;
+	border: 1px solid currentColor;
+	border-radius: 4px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+}
+
+.wp-block-notifuse-signup.is-style-baseline button {
+	padding: 0.5em 1.25em;
+	border: 1px solid currentColor;
+	border-radius: 4px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}

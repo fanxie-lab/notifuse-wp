@@ -7,8 +7,8 @@
     "env:stop": "wp-env stop",
     "env:destroy": "COMPOSE_BAKE=false wp-env destroy",
     "env:activate": "wp-env run cli wp plugin activate notifuse-wp",
-    "build": "wp-scripts build",
-    "start": "wp-scripts start",
+    "build": "wp-scripts build src/Block/editor.js src/Block/view.js --output-path=build",
+    "start": "wp-scripts start src/Block/editor.js src/Block/view.js --output-path=build",
     "test:php": "wp-env run tests-cli --env-cwd=wp-content/plugins/notifuse-wp vendor/bin/phpunit"
   },
   "devDependencies": {
