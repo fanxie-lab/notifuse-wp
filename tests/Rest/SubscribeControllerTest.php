@@ -1,0 +1,159 @@
+<?php
+declare( strict_types=1 );
+
+namespace Notifuse\WP\Tests\Rest;
+
+use Notifuse\WP\Connections\Connection;
+use Notifuse\WP\Connections\ConnectionRepository;
+use Notifuse\WP\Connections\Encryption;
+use Notifuse\WP\Rest\SubscribeController;
+use Notifuse\WP\Security\Honeypot;
+use Notifuse\WP\Storage\SignupTable;
+use WP_REST_Request;
+use WP_UnitTestCase;
+
+class SubscribeControllerTest extends WP_UnitTestCase {
+
+	private SignupTable $table;
+
+	public function set_up(): void {
+		parent::set_up();
+
+		delete_option( 'notifuse_connections' );
+
+		$this->table = new SignupTable();
+		$this->table->install();
+
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
+		$wpdb->query( 'TRUNCATE TABLE ' . $this->table->tableName() );
+
+		( new ConnectionRepository( new Encryption() ) )->save(
+			new Connection(
+				id: 'conn_test',
+				label: 'Test',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'secret-key',
+				lists_cache: array(
+					array( 'id' => 'news', 'name' => 'Newsletter', 'is_public' => true, 'is_double_optin' => true ),
+				),
+				cached_at: time()
+			)
+		);
+
+		add_filter(
+			'pre_http_request',
+			static fn() => array(
+				'headers'  => array(),
+				'body'     => '{"success":true}',
+				'response' => array( 'code' => 200, 'message' => '' ),
+			)
+		);
+
+		do_action( 'rest_api_init' );
+	}
+
+	/**
+	 * @param array<string, mixed> $overrides
+	 */
+	private function request( array $overrides = array() ): WP_REST_Request {
+		$request = new WP_REST_Request( 'POST', '/notifuse/v1/subscribe' );
+
+		$request->set_body_params(
+			array_merge(
+				array(
+					'connection_id'            => 'conn_test',
+					'list_id'                  => 'news',
+					'email'                    => 'ada@example.com',
+					'first_name'               => 'Ada',
+					Honeypot::FIELD            => '',
+					Honeypot::TIMESTAMP_FIELD  => time() - 30,
+				),
+				$overrides
+			)
+		);
+
+		return $request;
+	}
+
+	public function test_the_route_is_registered(): void {
+		$this->assertArrayHasKey(
+			'/notifuse/v1/subscribe',
+			rest_get_server()->get_routes()
+		);
+	}
+
+	public function test_a_valid_submission_returns_pending(): void {
+		$response = rest_get_server()->dispatch( $this->request() );
+
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame( 'pending', $response->get_data()['outcome'] );
+	}
+
+	public function test_a_valid_submission_is_persisted(): void {
+		rest_get_server()->dispatch( $this->request() );
+
+		$this->assertSame( 1, $this->table->count() );
+	}
+
+	public function test_a_filled_honeypot_is_rejected_without_persisting(): void {
+		$response = rest_get_server()->dispatch(
+			$this->request( array( Honeypot::FIELD => 'spam' ) )
+		);
+
+		$this->assertSame( 'error', $response->get_data()['outcome'] );
+		$this->assertSame( 0, $this->table->count() );
+	}
+
+	public function test_an_instant_submission_is_rejected_without_persisting(): void {
+		$response = rest_get_server()->dispatch(
+			$this->request( array( Honeypot::TIMESTAMP_FIELD => time() ) )
+		);
+
+		$this->assertSame( 'error', $response->get_data()['outcome'] );
+		$this->assertSame( 0, $this->table->count() );
+	}
+
+	public function test_an_invalid_email_returns_an_error(): void {
+		$response = rest_get_server()->dispatch(
+			$this->request( array( 'email' => 'nope' ) )
+		);
+
+		$this->assertSame( 'error', $response->get_data()['outcome'] );
+	}
+
+	public function test_a_missing_email_is_rejected_by_the_schema(): void {
+		$request = $this->request();
+		$request->set_param( 'email', null );
+
+		$response = rest_get_server()->dispatch( $request );
+
+		$this->assertSame( 'error', $response->get_data()['outcome'] );
+	}
+
+	public function test_repeated_submissions_are_rate_limited(): void {
+		$last = null;
+
+		foreach ( range( 1, 8 ) as $n ) {
+			$last = rest_get_server()->dispatch(
+				$this->request( array( 'email' => "user{$n}@example.com" ) )
+			);
+		}
+
+		$this->assertSame( 'error', $last->get_data()['outcome'] );
+	}
+
+	public function test_the_response_never_leaks_the_api_key(): void {
+		$response = rest_get_server()->dispatch( $this->request() );
+
+		$this->assertStringNotContainsString( 'secret-key', wp_json_encode( $response->get_data() ) );
+	}
+
+	public function test_every_response_carries_a_human_readable_message(): void {
+		$response = rest_get_server()->dispatch( $this->request() );
+
+		$this->assertArrayHasKey( 'message', $response->get_data() );
+		$this->assertNotSame( '', $response->get_data()['message'] );
+	}
+}

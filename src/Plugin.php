@@ -25,6 +25,22 @@ class Plugin {
 				( new \Notifuse\WP\Storage\SignupTable() )->maybeUpgrade();
 			}
 		);
+
+		$connections = new \Notifuse\WP\Connections\ConnectionRepository(
+			new \Notifuse\WP\Connections\Encryption()
+		);
+
+		$service = new \Notifuse\WP\Subscribe\SubscribeService(
+			$connections,
+			new \Notifuse\WP\Storage\SignupTable(),
+			new \Notifuse\WP\Subscribe\OutcomeResolver()
+		);
+
+		( new \Notifuse\WP\Rest\SubscribeController(
+			$service,
+			new \Notifuse\WP\Security\Honeypot(),
+			new \Notifuse\WP\Security\RateLimiter()
+		) )->register();
 	}
 
 	public function version(): string {

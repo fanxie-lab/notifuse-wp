@@ -1,0 +1,151 @@
+<?php
+declare( strict_types=1 );
+
+namespace Notifuse\WP\Rest;
+
+use Notifuse\WP\Security\Honeypot;
+use Notifuse\WP\Security\RateLimiter;
+use Notifuse\WP\Subscribe\OutcomeResolver;
+use Notifuse\WP\Subscribe\SubscribeService;
+use WP_REST_Request;
+use WP_REST_Response;
+
+/**
+ * Public submit endpoint for the signup block.
+ *
+ * The permission callback is intentionally open: the form is public, so a
+ * nonce is neither available on a full-page-cached response nor a real
+ * barrier. Bot pressure is handled by the honeypot, time-trap, and rate
+ * limiter instead.
+ */
+class SubscribeController {
+
+	public const REST_NAMESPACE = 'notifuse/v1';
+	public const ROUTE          = '/subscribe';
+
+	public function __construct(
+		private SubscribeService $service,
+		private Honeypot $honeypot,
+		private RateLimiter $limiter
+	) {}
+
+	public function register(): void {
+		add_action( 'rest_api_init', array( $this, 'registerRoute' ) );
+	}
+
+	public function registerRoute(): void {
+		register_rest_route(
+			self::REST_NAMESPACE,
+			self::ROUTE,
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'handle' ),
+				'permission_callback' => '__return_true',
+				'args'                => array(
+					// Deliberately not marked 'required': WP_REST_Server::dispatch()
+					// checks required-ness (has_valid_params()) BEFORE our callback
+					// ever runs, and a missing required arg short-circuits to core's
+					// own {code, message, data} error shape at HTTP 400 -- breaking
+					// the {outcome, message}/always-200 contract this endpoint
+					// promises the block. Missing/invalid values are instead caught
+					// by SubscribeService's own validation, which reports through
+					// the same OUTCOME_ERROR path as every other failure.
+					'connection_id' => array(
+						'type'              => 'string',
+						'default'           => '',
+						'sanitize_callback' => 'sanitize_text_field',
+					),
+					'list_id'       => array(
+						'type'              => 'string',
+						'default'           => '',
+						'sanitize_callback' => 'sanitize_text_field',
+					),
+					'email'         => array(
+						'type'              => 'string',
+						'default'           => '',
+						'sanitize_callback' => 'sanitize_email',
+					),
+					'first_name'    => array(
+						'type'              => 'string',
+						'default'           => '',
+						'sanitize_callback' => 'sanitize_text_field',
+					),
+					'last_name'     => array(
+						'type'              => 'string',
+						'default'           => '',
+						'sanitize_callback' => 'sanitize_text_field',
+					),
+					'post_id'       => array(
+						'type'              => 'integer',
+						'default'           => 0,
+						'sanitize_callback' => 'absint',
+					),
+				),
+			)
+		);
+	}
+
+	public function handle( WP_REST_Request $request ): WP_REST_Response {
+		$payload = array(
+			Honeypot::FIELD           => (string) $request->get_param( Honeypot::FIELD ),
+			Honeypot::TIMESTAMP_FIELD => (int) $request->get_param( Honeypot::TIMESTAMP_FIELD ),
+		);
+
+		if ( $this->honeypot->isBot( $payload ) ) {
+			return $this->error( __( 'Something went wrong. Please try again.', 'notifuse-wp' ) );
+		}
+
+		$key = 'subscribe:' . $this->clientIp();
+
+		if ( $this->limiter->tooManyAttempts( $key ) ) {
+			return $this->error( __( 'Too many attempts. Please try again in a few minutes.', 'notifuse-wp' ) );
+		}
+
+		$this->limiter->hit( $key );
+
+		$result = $this->service->subscribe(
+			array(
+				'connection_id'  => (string) $request->get_param( 'connection_id' ),
+				'list_id'        => (string) $request->get_param( 'list_id' ),
+				'email'          => (string) $request->get_param( 'email' ),
+				'first_name'     => (string) $request->get_param( 'first_name' ),
+				'last_name'      => (string) $request->get_param( 'last_name' ),
+				'source_post_id' => (int) $request->get_param( 'post_id' ),
+			)
+		);
+
+		if ( $result->isError() ) {
+			return $this->error( $result->error_message );
+		}
+
+		return new WP_REST_Response(
+			array(
+				'outcome' => $result->outcome,
+				'message' => __( 'Subscription recorded.', 'notifuse-wp' ),
+			),
+			200
+		);
+	}
+
+	private function error( string $message ): WP_REST_Response {
+		// Always HTTP 200: the block renders its own per-outcome copy, and a
+		// non-2xx status would be swallowed as a generic network failure.
+		return new WP_REST_Response(
+			array(
+				'outcome' => OutcomeResolver::OUTCOME_ERROR,
+				'message' => '' !== $message
+					? $message
+					: __( 'Something went wrong. Please try again.', 'notifuse-wp' ),
+			),
+			200
+		);
+	}
+
+	private function clientIp(): string {
+		$ip = isset( $_SERVER['REMOTE_ADDR'] )
+			? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) )
+			: '';
+
+		return '' !== $ip ? $ip : 'unknown';
+	}
+}
