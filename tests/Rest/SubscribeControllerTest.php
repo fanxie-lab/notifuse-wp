@@ -102,6 +102,7 @@ class SubscribeControllerTest extends WP_UnitTestCase {
 			$this->request( array( Honeypot::FIELD => 'spam' ) )
 		);
 
+		$this->assertSame( 200, $response->get_status() );
 		$this->assertSame( 'error', $response->get_data()['outcome'] );
 		$this->assertSame( 0, $this->table->count() );
 	}
@@ -111,6 +112,7 @@ class SubscribeControllerTest extends WP_UnitTestCase {
 			$this->request( array( Honeypot::TIMESTAMP_FIELD => time() ) )
 		);
 
+		$this->assertSame( 200, $response->get_status() );
 		$this->assertSame( 'error', $response->get_data()['outcome'] );
 		$this->assertSame( 0, $this->table->count() );
 	}
@@ -120,6 +122,7 @@ class SubscribeControllerTest extends WP_UnitTestCase {
 			$this->request( array( 'email' => 'nope' ) )
 		);
 
+		$this->assertSame( 200, $response->get_status() );
 		$this->assertSame( 'error', $response->get_data()['outcome'] );
 	}
 
@@ -129,6 +132,7 @@ class SubscribeControllerTest extends WP_UnitTestCase {
 
 		$response = rest_get_server()->dispatch( $request );
 
+		$this->assertSame( 200, $response->get_status() );
 		$this->assertSame( 'error', $response->get_data()['outcome'] );
 	}
 
@@ -141,7 +145,17 @@ class SubscribeControllerTest extends WP_UnitTestCase {
 			);
 		}
 
+		$this->assertSame( 200, $last->get_status() );
 		$this->assertSame( 'error', $last->get_data()['outcome'] );
+	}
+
+	public function test_the_rate_limit_key_can_be_overridden_by_filter(): void {
+		add_filter( 'notifuse_subscribe_client_ip', static fn(): string => 'proxy-client-1.2.3.4' );
+
+		$response = rest_get_server()->dispatch( $this->request() );
+
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertContains( $response->get_data()['outcome'], array( 'pending', 'active', 'already' ) );
 	}
 
 	public function test_the_response_never_leaks_the_api_key(): void {

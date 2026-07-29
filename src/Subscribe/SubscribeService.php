@@ -118,6 +118,9 @@ class SubscribeService {
 				$base_row + array(
 					'status'       => null,
 					'submit_state' => 'failed',
+					// The real cause is kept here for the admin dashboard. It can
+					// contain the instance hostname or raw upstream text, so it
+					// must never be returned to the visitor.
 					'last_error'   => $response->get_error_message(),
 				)
 			);
@@ -127,7 +130,7 @@ class SubscribeService {
 			return new SubscribeResult(
 				OutcomeResolver::OUTCOME_ERROR,
 				$signup_id,
-				$response->get_error_message()
+				__( 'We could not complete your signup just now. Please try again shortly.', 'notifuse-wp' )
 			);
 		}
 

@@ -238,4 +238,21 @@ class SubscribeServiceTest extends WP_UnitTestCase {
 		$this->assertSame( OutcomeResolver::OUTCOME_ERROR, $result->outcome );
 		$this->assertSame( 0, $this->table->count() );
 	}
+
+	public function test_an_upstream_failure_does_not_leak_the_instance_host_to_the_visitor(): void {
+		add_filter(
+			'pre_http_request',
+			static fn() => new \WP_Error( 'http_request_failed', 'cURL error 6: Could not resolve host: mail.example.com' )
+		);
+
+		$result = $this->service()->subscribe( $this->input() );
+
+		$this->assertSame( OutcomeResolver::OUTCOME_ERROR, $result->outcome );
+		$this->assertStringNotContainsString( 'mail.example.com', $result->error_message );
+		$this->assertStringNotContainsString( 'cURL', $result->error_message );
+
+		// ...but the real cause is still recorded for the admin.
+		$row = $this->table->find( $result->signup_id );
+		$this->assertStringContainsString( 'mail.example.com', $row['last_error'] );
+	}
 }

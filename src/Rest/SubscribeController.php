@@ -101,6 +101,9 @@ class SubscribeController {
 			return $this->error( __( 'Too many attempts. Please try again in a few minutes.', 'notifuse-wp' ) );
 		}
 
+		// Counted even if the submission below turns out to be invalid: budget
+		// is spent per attempt, not per success, so probing with bad input
+		// cannot be used to dodge the limiter.
 		$this->limiter->hit( $key );
 
 		$result = $this->service->subscribe(
@@ -145,6 +148,19 @@ class SubscribeController {
 		$ip = isset( $_SERVER['REMOTE_ADDR'] )
 			? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) )
 			: '';
+
+		/**
+		 * Filters the client IP used to key subscribe rate limiting.
+		 *
+		 * Defaults to REMOTE_ADDR. Behind a reverse proxy or CDN that is the
+		 * proxy's address, so every visitor shares one bucket. Sites in that
+		 * position should return the real client IP from a header they
+		 * actually trust -- never read X-Forwarded-For unconditionally, as it
+		 * is trivially spoofable and would defeat rate limiting entirely.
+		 *
+		 * @param string $ip Client IP derived from REMOTE_ADDR.
+		 */
+		$ip = (string) apply_filters( 'notifuse_subscribe_client_ip', $ip );
 
 		return '' !== $ip ? $ip : 'unknown';
 	}
