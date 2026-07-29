@@ -12,6 +12,15 @@ namespace Notifuse\WP\Connections;
 class Connection {
 
 	/**
+	 * Marks a lists_cache entry as hand-entered rather than discovered.
+	 *
+	 * Carried in the raw cache array, which toArray()/fromArray() round-trip
+	 * verbatim. ListDefinition::fromArray() reads only the four fields it
+	 * knows about, so nothing downstream sees this key.
+	 */
+	public const MANUAL_KEY = 'manual';
+
+	/**
 	 * @param array<int, array<string, mixed>> $lists_cache
 	 */
 	public function __construct(
@@ -69,5 +78,41 @@ class Connection {
 			lists_cache: $lists,
 			cached_at: $cached_at
 		);
+	}
+
+	/**
+	 * Copy with a refreshed list cache, keeping hand-entered lists alive.
+	 *
+	 * Manual entries exist precisely because discovery cannot see them — on a
+	 * Notifuse version without /api/lists.list, or for a private or legacy
+	 * list. Letting a successful discovery replace the whole cache would
+	 * silently delete the entries the manual fallback was added to hold, and
+	 * every later submission to one of those lists would land in
+	 * SubscribeService's unknown-list branch.
+	 *
+	 * Discovery wins on an ID collision: it is the live truth from the server,
+	 * so a list that later becomes visible upstream stops carrying whatever
+	 * flags were guessed for it by hand.
+	 *
+	 * Every caller that refreshes from discovery must use this rather than
+	 * withLists(), which is an unconditional replace.
+	 *
+	 * @param array<int, array<string, mixed>> $discovered Lists as returned by discovery.
+	 */
+	public function withDiscoveredLists( array $discovered, int $cached_at ): self {
+		$discovered_ids = array_column( $discovered, 'id' );
+
+		$preserved = array();
+		foreach ( $this->lists_cache as $cached ) {
+			if ( ! is_array( $cached ) || empty( $cached[ self::MANUAL_KEY ] ) ) {
+				continue;
+			}
+
+			if ( ! in_array( (string) ( $cached['id'] ?? '' ), $discovered_ids, true ) ) {
+				$preserved[] = $cached;
+			}
+		}
+
+		return $this->withLists( array_merge( $discovered, $preserved ), $cached_at );
 	}
 }

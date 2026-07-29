@@ -129,8 +129,11 @@ class SettingsPage {
 			);
 		}
 
+		// withDiscoveredLists(), not withLists(): this runs on every save,
+		// including a plain label edit, so an unconditional replace here would
+		// delete any hand-entered list discovery cannot see.
 		$this->connections->save(
-			$connection->withLists(
+			$connection->withDiscoveredLists(
 				array_map( static fn( $list ): array => $list->toArray(), $lists ),
 				time()
 			)
@@ -300,7 +303,10 @@ class SettingsPage {
 			}
 		}
 
-		$lists[] = $definition->toArray();
+		// Tagged so a later successful discovery preserves it instead of
+		// replacing the cache wholesale. ListDefinition::fromArray() ignores
+		// unknown keys, so nothing downstream is affected.
+		$lists[] = $definition->toArray() + array( Connection::MANUAL_KEY => true );
 
 		$this->connections->save( $connection->withLists( $lists, time() ) );
 

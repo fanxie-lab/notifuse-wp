@@ -95,6 +95,57 @@ class ListsControllerTest extends WP_UnitTestCase {
 		$this->assertTrue( $data[0]['supports_discovery'] );
 	}
 
+	public function test_a_refresh_from_the_editor_does_not_wipe_a_manually_added_list(): void {
+		$connections = new ConnectionRepository( new Encryption() );
+		$connection  = $connections->find( 'conn_test' );
+
+		$connections->save(
+			$connection->withLists(
+				array_merge(
+					$connection->lists_cache,
+					array(
+						array(
+							'id'                    => 'legacy',
+							'name'                  => 'Legacy',
+							'is_public'             => false,
+							'is_double_optin'       => false,
+							Connection::MANUAL_KEY  => true,
+						),
+					)
+				),
+				time()
+			)
+		);
+
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		add_filter(
+			'pre_http_request',
+			static fn() => array(
+				'headers'  => array(),
+				'body'     => '{"lists":[{"id":"fresh","name":"Fresh","is_public":false,"is_double_optin":false}]}',
+				'response' => array( 'code' => 200, 'message' => '' ),
+			)
+		);
+
+		$request = new WP_REST_Request( 'GET', '/notifuse/v1/connections' );
+		$request->set_param( 'refresh', true );
+
+		$data = rest_get_server()->dispatch( $request )->get_data();
+		$ids  = array_column( $data[0]['lists'], 'id' );
+
+		// The editor's own refresh button is the second place that replaced
+		// the cache wholesale.
+		$this->assertContains( 'fresh', $ids );
+		$this->assertContains( 'legacy', $ids, 'A manual list must survive the editor refresh too.' );
+
+		$this->assertContains(
+			'legacy',
+			array_column( $connections->find( 'conn_test' )->lists_cache, 'id' ),
+			'...and must still be there on the next read.'
+		);
+	}
+
 	public function test_a_failed_refresh_keeps_the_cache_and_flags_discovery_as_unsupported(): void {
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 

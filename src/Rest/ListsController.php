@@ -101,8 +101,9 @@ class ListsController {
 			return null;
 		}
 
+		// The editor's refresh must not delete hand-entered lists either.
 		return $this->connections->save(
-			$connection->withLists(
+			$connection->withDiscoveredLists(
 				array_map( static fn( $list ): array => $list->toArray(), $lists ),
 				time()
 			)

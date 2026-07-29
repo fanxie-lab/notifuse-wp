@@ -358,6 +358,87 @@ class SettingsPageTest extends WP_UnitTestCase {
 		$this->assertFalse( $lists[0]['is_public'] );
 	}
 
+	public function test_a_successful_discovery_does_not_wipe_a_manually_added_list(): void {
+		$this->seedCachedConnection();
+		$this->page->addManualList( $this->listPost( array( 'list_id' => 'legacy' ) ) );
+
+		// Discovery returns only "news" — "legacy" is exactly the kind of list
+		// the manual control exists for, and it must survive.
+		$this->fakeResponse( 200, '{"lists":[{"id":"news","name":"News"}]}' );
+
+		$this->page->testConnection(
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )
+		);
+
+		$ids = array_column(
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache,
+			'id'
+		);
+
+		$this->assertContains( 'news', $ids );
+		$this->assertContains( 'legacy', $ids, 'A manual list must survive a successful discovery.' );
+	}
+
+	public function test_discovery_wins_when_it_returns_the_same_id_as_a_manual_entry(): void {
+		$this->seedCachedConnection();
+		$this->page->addManualList( $this->listPost( array( 'list_id' => 'news', 'is_public' => null ) ) );
+
+		$this->fakeResponse( 200, '{"lists":[{"id":"news","name":"News","is_public":true}]}' );
+
+		$this->page->testConnection(
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )
+		);
+
+		$lists = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache;
+		$news  = array_values( array_filter( $lists, static fn( $l ): bool => 'news' === $l['id'] ) );
+
+		$this->assertCount( 1, $news, 'A collision must not leave two entries for one list.' );
+		$this->assertTrue( $news[0]['is_public'], 'Discovery is the live truth and wins on a collision.' );
+	}
+
+	public function test_a_manual_list_survives_a_label_only_edit(): void {
+		$this->seedCachedConnection();
+		$this->page->addManualList( $this->listPost( array( 'list_id' => 'legacy' ) ) );
+
+		$this->fakeResponse( 200, '{"lists":[{"id":"news","name":"News"}]}' );
+
+		// The reported scenario: nothing but the label changes, blank key.
+		$this->page->saveConnection( $this->editPost() );
+
+		$saved = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' );
+
+		$this->assertContains( 'legacy', array_column( $saved->lists_cache, 'id' ) );
+		$this->assertSame( 'Renamed', $saved->label );
+
+		// And it is still usable, which is the whole point.
+		$service = new SubscribeService(
+			new ConnectionRepository( new Encryption() ),
+			new SignupTable(),
+			new OutcomeResolver()
+		);
+
+		$this->assertNotNull( $service->findList( $saved, 'legacy' ) );
+	}
+
+	public function test_a_discovered_list_is_still_replaced_by_discovery(): void {
+		$this->seedCachedConnection();
+
+		// The seeded "news" entry is not manual, so a discovery that no longer
+		// returns it must drop it -- merging is for manual entries only.
+		$this->fakeResponse( 200, '{"lists":[{"id":"other","name":"Other"}]}' );
+
+		$this->page->testConnection(
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )
+		);
+
+		$ids = array_column(
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache,
+			'id'
+		);
+
+		$this->assertSame( array( 'other' ), $ids );
+	}
+
 	public function test_an_invalid_list_id_is_rejected(): void {
 		$this->seedCachedConnection();
 
