@@ -1,0 +1,172 @@
+<?php
+declare( strict_types=1 );
+
+namespace Notifuse\WP\Subscribe;
+
+use Notifuse\WP\Api\Client;
+use Notifuse\WP\Api\ListDefinition;
+use Notifuse\WP\Connections\Connection;
+use Notifuse\WP\Connections\ConnectionRepository;
+use Notifuse\WP\Storage\SignupTable;
+
+/**
+ * Turns a validated form payload into a Notifuse subscription and a local row.
+ *
+ * A transport or API failure still writes the row, marked `failed`, so an
+ * outage degrades to "retry later" rather than losing the lead outright.
+ */
+class SubscribeService {
+
+	public const PATH_PUBLIC        = '/subscribe';
+	public const PATH_AUTHENTICATED = '/api/lists.subscribe';
+
+	/** @var callable(Connection): Client */
+	private $client_factory;
+
+	public function __construct(
+		private ConnectionRepository $connections,
+		private SignupTable $table,
+		private OutcomeResolver $resolver,
+		?callable $client_factory = null
+	) {
+		$this->client_factory = $client_factory
+			?? static fn( Connection $c ): Client => new Client( $c->base_url, $c->api_key );
+	}
+
+	public function findList( Connection $connection, string $list_id ): ?ListDefinition {
+		foreach ( $connection->lists_cache as $row ) {
+			if ( is_array( $row ) && (string) ( $row['id'] ?? '' ) === $list_id ) {
+				return ListDefinition::fromArray( $row );
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * @param array<string, mixed> $input
+	 */
+	public function subscribe( array $input ): SubscribeResult {
+		$email = strtolower( trim( (string) ( $input['email'] ?? '' ) ) );
+
+		if ( ! is_email( $email ) ) {
+			return new SubscribeResult(
+				OutcomeResolver::OUTCOME_ERROR,
+				0,
+				__( 'Please enter a valid email address.', 'notifuse-wp' )
+			);
+		}
+
+		$connection = $this->connections->find( (string) ( $input['connection_id'] ?? '' ) );
+
+		if ( null === $connection ) {
+			return new SubscribeResult(
+				OutcomeResolver::OUTCOME_ERROR,
+				0,
+				__( 'This form is not connected to a Notifuse workspace.', 'notifuse-wp' )
+			);
+		}
+
+		$list = $this->findList( $connection, (string) ( $input['list_id'] ?? '' ) );
+
+		if ( null === $list ) {
+			return new SubscribeResult(
+				OutcomeResolver::OUTCOME_ERROR,
+				0,
+				__( 'This form points at a list that no longer exists.', 'notifuse-wp' )
+			);
+		}
+
+		$already = $this->table->exists( $connection->id, $list->id, $email );
+
+		$contact = array( 'email' => $email );
+		foreach ( array( 'first_name', 'last_name' ) as $field ) {
+			$value = trim( (string) ( $input[ $field ] ?? '' ) );
+			if ( '' !== $value ) {
+				$contact[ $field ] = $value;
+			}
+		}
+
+		$authenticated = OutcomeResolver::ENDPOINT_AUTHENTICATED === $this->resolver->endpointFor( $list->is_public );
+
+		/** @var Client $client */
+		$client = ( $this->client_factory )( $connection );
+
+		$response = $client->post(
+			$authenticated ? self::PATH_AUTHENTICATED : self::PATH_PUBLIC,
+			array(
+				'workspace_id' => $connection->workspace_id,
+				'contact'      => $contact,
+				'list_ids'     => array( $list->id ),
+			),
+			$authenticated
+		);
+
+		$base_row = array(
+			'connection_id'  => $connection->id,
+			'workspace_id'   => $connection->workspace_id,
+			'list_id'        => $list->id,
+			'email'          => $email,
+			'first_name'     => $contact['first_name'] ?? null,
+			'last_name'      => $contact['last_name'] ?? null,
+			'source_post_id' => isset( $input['source_post_id'] ) ? (int) $input['source_post_id'] : null,
+			'block_instance' => $this->nullable( $input['block_instance'] ?? null ),
+		);
+
+		if ( is_wp_error( $response ) ) {
+			$signup_id = $this->table->record(
+				$base_row + array(
+					'status'       => null,
+					'submit_state' => 'failed',
+					'last_error'   => $response->get_error_message(),
+				)
+			);
+
+			$this->log( $connection, $list, $response->get_error_code(), $response->get_error_message() );
+
+			return new SubscribeResult(
+				OutcomeResolver::OUTCOME_ERROR,
+				$signup_id,
+				$response->get_error_message()
+			);
+		}
+
+		$outcome = $this->resolver->resolve( $already, $list->is_public, $list->is_double_optin );
+
+		$signup_id = $this->table->record(
+			$base_row + array(
+				// An `already` outcome leaves the stored status untouched.
+				'status'       => OutcomeResolver::OUTCOME_ALREADY === $outcome ? null : $outcome,
+				'submit_state' => 'ok',
+				'last_error'   => null,
+			)
+		);
+
+		return new SubscribeResult( $outcome, $signup_id );
+	}
+
+	private function log( Connection $connection, ListDefinition $list, string $code, string $message ): void {
+		if ( ! defined( 'WP_DEBUG' ) || ! WP_DEBUG ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+		error_log(
+			sprintf(
+				'[notifuse-wp] subscribe failed (%s) connection=%s list=%s: %s',
+				$code,
+				$connection->id,
+				$list->id,
+				$message
+			)
+		);
+	}
+
+	private function nullable( mixed $value ): ?string {
+		if ( null === $value || '' === $value ) {
+			return null;
+		}
+
+		return (string) $value;
+	}
+}
