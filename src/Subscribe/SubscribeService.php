@@ -91,12 +91,24 @@ class SubscribeService {
 			$allowed = array();
 		}
 
-		$custom = CustomFields::filter(
+		// Preset slots are separated out before any request data is consulted.
+		// Their values came from inside the signature, so they are already
+		// trustworthy -- and because their slots are absent from the visitor
+		// allowlist, a posted value for one of them cannot survive filtering
+		// even if the request tries.
+		list( 'preset' => $preset, 'visitor' => $visitor ) = FieldSignature::split( $allowed );
+
+		$submitted = CustomFields::filter(
 			is_array( $input['custom'] ?? null ) ? $input['custom'] : array(),
-			$allowed
+			$visitor
 		);
 
-		if ( array() !== CustomFields::missingRequired( $allowed, $custom ) ) {
+		// Preset second so it wins outright. The keys are disjoint by
+		// construction; the ordering is belt-and-braces against a future edit
+		// that lets a slot be both.
+		$custom = array_merge( $submitted, $preset );
+
+		if ( array() !== CustomFields::missingRequired( $visitor, $submitted ) ) {
 			// Deliberately generic: labels are unsigned author text, and
 			// echoing one back would reflect it into the response for no
 			// benefit -- the browser already highlights the empty field.

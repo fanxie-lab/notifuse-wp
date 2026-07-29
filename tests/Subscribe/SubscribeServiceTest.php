@@ -301,6 +301,110 @@ class SubscribeServiceTest extends WP_UnitTestCase {
 		);
 	}
 
+	public function test_a_preset_value_reaches_the_contact_without_being_submitted(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_2', 'preset' => true, 'value' => 'landing-a' ) ),
+				// Nothing posted for the slot at all -- the value must come
+				// from the signed document, which is the whole point.
+				array()
+			)
+		);
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertSame( 'landing-a', $body['contact']['custom_string_2'] );
+	}
+
+	public function test_a_visitor_cannot_override_a_preset_value(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_2', 'preset' => true, 'value' => 'landing-a' ) ),
+				array( 'custom_string_2' => 'attacker-supplied' )
+			)
+		);
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertSame( 'landing-a', $body['contact']['custom_string_2'] );
+	}
+
+	public function test_a_preset_slot_is_never_treated_as_a_blank_required_field(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$result = $this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array(
+					array(
+						'slot'     => 'custom_string_2',
+						'preset'   => true,
+						'value'    => 'landing-a',
+						'required' => true,
+					),
+				),
+				array()
+			)
+		);
+
+		$this->assertSame( OutcomeResolver::OUTCOME_PENDING, $result->outcome );
+	}
+
+	public function test_preset_and_visitor_slots_coexist_on_one_form(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array(
+					array( 'slot' => 'custom_string_1', 'required' => true ),
+					array( 'slot' => 'custom_string_2', 'preset' => true, 'value' => 'landing-a' ),
+				),
+				array( 'custom_string_1' => 'Acme' )
+			)
+		);
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertSame( 'Acme', $body['contact']['custom_string_1'] );
+		$this->assertSame( 'landing-a', $body['contact']['custom_string_2'] );
+	}
+
+	public function test_a_preset_value_is_mirrored_into_payload_json(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$result = $this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_2', 'preset' => true, 'value' => 'landing-a' ) ),
+				array()
+			)
+		);
+
+		$this->assertSame(
+			array( 'custom_string_2' => 'landing-a' ),
+			json_decode( (string) $this->table->find( $result->signup_id )['payload_json'], true )
+		);
+	}
+
+	public function test_a_forged_signature_drops_preset_values_too(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$input                     = $this->withCustom(
+			array( array( 'slot' => 'custom_string_2', 'preset' => true, 'value' => 'landing-a' ) ),
+			array()
+		);
+		$input['fields_signature'] = str_repeat( 'a', 64 );
+
+		$result = $this->serviceWithSignature()->subscribe( $input );
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertSame( OutcomeResolver::OUTCOME_PENDING, $result->outcome );
+		$this->assertArrayNotHasKey( 'custom_string_2', $body['contact'] );
+	}
+
 	private function serviceWithSignature(): SubscribeService {
 		return new SubscribeService(
 			$this->connections,

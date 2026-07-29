@@ -26,7 +26,31 @@
 	white-space: nowrap;
 }
 
+/**
+ * Breathing room between the form and the outcome message. Reuses the
+ * theme's block gap rather than a fixed value, so it matches whatever
+ * spacing the theme already uses between the fields themselves.
+ *
+ * Only visible on the error path, where the form stays on screen to be
+ * retried; on success the form is hidden and this collapses with it,
+ * since a display: none element contributes no margin.
+ */
+.wp-block-notifuse-signup__message {
+	margin-top: var(--wp--style--block-gap, 0.75em);
+}
+
 .wp-block-notifuse-signup__message[hidden] {
+	display: none;
+}
+
+/**
+ * view.js sets form.hidden after a successful signup. The UA stylesheet
+ * hides [hidden] elements with display: none, but the author-level
+ * display: flex above outranks it, so setting the attribute alone left the
+ * form on screen -- a visitor saw the filled-in form and the success
+ * message side by side, and could submit again.
+ */
+.wp-block-notifuse-signup__form[hidden] {
 	display: none;
 }
 
