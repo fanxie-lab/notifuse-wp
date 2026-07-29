@@ -79,7 +79,16 @@ class FieldSignature {
 		return (string) wp_json_encode( $document );
 	}
 
+	/**
+	 * Empty when the site's key material is unusable, so an unsigned-looking
+	 * document cannot be produced from a fixed, publicly-derivable key. See
+	 * key()'s docblock for why this fails closed instead of throwing.
+	 */
 	public function sign( string $document ): string {
+		if ( ! $this->hasUsableMaterial() ) {
+			return '';
+		}
+
 		return hash_hmac( 'sha256', $document, $this->key() );
 	}
 
@@ -89,6 +98,10 @@ class FieldSignature {
 	 */
 	public function verify( string $document, string $signature ): ?array {
 		if ( '' === $signature || strlen( $document ) > self::MAX_DOCUMENT_BYTES ) {
+			return null;
+		}
+
+		if ( ! $this->hasUsableMaterial() ) {
 			return null;
 		}
 
@@ -130,11 +143,37 @@ class FieldSignature {
 	}
 
 	/**
+	 * Whether the site has usable salts, mirroring
+	 * Connections\Encryption::isAvailable(). Unusable salts are not a
+	 * theoretical case here: ConnectionRepository::all() catches
+	 * Encryption's RuntimeException and substitutes an empty api_key
+	 * without dropping the connection row, and render.php gates only on
+	 * connectionId/listId, never on salt availability. So a site whose
+	 * salts become unusable after a connection was saved -- wp-config
+	 * regenerated, restored into a new environment, secrets rotated --
+	 * keeps rendering forms.
+	 */
+	private function hasUsableMaterial(): bool {
+		$material = trim( $this->material() );
+
+		if ( '' === $material ) {
+			return false;
+		}
+
+		// WordPress ships wp-config-sample.php with this placeholder.
+		return ! str_contains( $material, 'put your unique phrase here' );
+	}
+
+	/**
 	 * Unlike Encryption::key(), this deliberately does not throw when the
-	 * salts are unusable. It runs inside render.php, where an exception
-	 * would white-screen the page. The degraded case is unreachable in
-	 * practice: Encryption throws first, so a site without salts cannot
-	 * store an API key, cannot hold a connection, and renders no form.
+	 * salts are unusable -- it runs inside render.php, where an exception
+	 * would white-screen the page. Instead it fails closed: sign() and
+	 * verify() check hasUsableMaterial() before this is ever called, so an
+	 * unusable key never produces or accepts a signature. That is the same
+	 * degradation the design already specifies for a bad signature --
+	 * custom fields silently drop, the signup itself still works -- rather
+	 * than falling back to a fixed, publicly-derivable key that would let
+	 * anyone forge the allowlist this class exists to enforce.
 	 */
 	private function key(): string {
 		return hash( 'sha256', 'notifuse-custom-fields|' . $this->material(), true );

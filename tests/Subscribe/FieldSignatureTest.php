@@ -117,20 +117,56 @@ class FieldSignatureTest extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Unusable salts degrade to a known key rather than throwing, because
-	 * this runs inside render.php where an exception would white-screen the
-	 * page. The case is unreachable in practice -- Encryption throws first,
-	 * so such a site cannot hold a connection and renders no form -- but the
-	 * behaviour is pinned so nobody "fixes" it into a fatal later.
+	 * Unusable salts must fail closed rather than degrade to a fixed,
+	 * publicly-derivable key. render.php does not gate on salt
+	 * availability and ConnectionRepository keeps serving a connection row
+	 * even when Encryption::decrypt() throws, so a site whose salts become
+	 * unusable after setup still renders forms; a known fallback key there
+	 * would let anyone forge the slot allowlist. sign() must not throw --
+	 * it runs inside render.php -- it must simply produce nothing signable.
+	 *
+	 * @dataProvider unusableMaterialProvider
 	 */
-	public function test_unusable_salts_still_round_trip_rather_than_throwing(): void {
-		$degraded = new FieldSignature( '' );
+	public function test_unusable_salts_make_sign_return_empty_string( string $unusable ): void {
+		$degraded = new FieldSignature( $unusable );
 
 		$document = $degraded->document( array( array( 'slot' => 'custom_string_1' ) ) );
 
-		$this->assertSame(
-			array( 'custom_string_1' => false ),
-			$degraded->verify( $document, $degraded->sign( $document ) )
+		$this->assertSame( '', $degraded->sign( $document ) );
+	}
+
+	/**
+	 * @dataProvider unusableMaterialProvider
+	 */
+	public function test_unusable_salts_make_verify_return_null_even_for_a_signature_a_usable_key_would_accept( string $unusable ): void {
+		$usable   = new FieldSignature( 'some-usable-material' );
+		$degraded = new FieldSignature( $unusable );
+
+		$document = $usable->document( array( array( 'slot' => 'custom_string_1' ) ) );
+		$sig      = $usable->sign( $document );
+
+		$this->assertNull( $degraded->verify( $document, $sig ) );
+	}
+
+	/**
+	 * @dataProvider unusableMaterialProvider
+	 */
+	public function test_unusable_salts_do_not_throw( string $unusable ): void {
+		$degraded = new FieldSignature( $unusable );
+
+		$document = $degraded->document( array( array( 'slot' => 'custom_string_1' ) ) );
+		$sig      = $degraded->sign( $document );
+
+		$this->assertNull( $degraded->verify( $document, $sig ) );
+	}
+
+	/**
+	 * @return array<string, array<int, string>>
+	 */
+	public static function unusableMaterialProvider(): array {
+		return array(
+			'empty material'        => array( '' ),
+			'wp-config placeholder' => array( 'put your unique phrase here' ),
 		);
 	}
 }
