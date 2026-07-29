@@ -47,6 +47,11 @@ class Plugin {
 		( new \Notifuse\WP\Block\Registrar() )->register();
 
 		( new \Notifuse\WP\Admin\SettingsPage( $connections ) )->register();
+
+		( new \Notifuse\WP\Admin\SignupsPage(
+			new \Notifuse\WP\Storage\SignupTable(),
+			$connections
+		) )->register();
 	}
 
 	public function version(): string {

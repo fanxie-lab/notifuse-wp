@@ -43,6 +43,7 @@ register_activation_hook(
 	__FILE__,
 	static function (): void {
 		( new \Notifuse\WP\Storage\SignupTable() )->install();
+		\Notifuse\WP\Admin\SignupsPage::grantCapability();
 	}
 );
 
