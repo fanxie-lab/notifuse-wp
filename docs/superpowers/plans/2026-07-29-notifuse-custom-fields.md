@@ -423,20 +423,31 @@ class FieldSignatureTest extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Unusable salts degrade to a known key rather than throwing, because
-	 * this runs inside render.php where an exception would white-screen the
-	 * page. The case is unreachable in practice -- Encryption throws first,
-	 * so such a site cannot hold a connection and renders no form -- but the
-	 * behaviour is pinned so nobody "fixes" it into a fatal later.
+	 * Unusable salts fail closed rather than throwing: an exception here
+	 * would white-screen render.php, and deriving a key from empty material
+	 * would produce a fixed value identical across every affected install.
+	 * Dropping the fields while keeping the signup is the degradation the
+	 * design already specifies for a bad signature.
+	 *
+	 * @dataProvider unusableMaterialProvider
 	 */
-	public function test_unusable_salts_still_round_trip_rather_than_throwing(): void {
-		$degraded = new FieldSignature( '' );
+	public function test_unusable_salts_fail_closed( string $material ): void {
+		$usable   = new FieldSignature( 'real-salts' );
+		$degraded = new FieldSignature( $material );
 
-		$document = $degraded->document( array( array( 'slot' => 'custom_string_1' ) ) );
+		$document = $usable->document( array( array( 'slot' => 'custom_string_1' ) ) );
 
-		$this->assertSame(
-			array( 'custom_string_1' => false ),
-			$degraded->verify( $document, $degraded->sign( $document ) )
+		$this->assertSame( '', $degraded->sign( $document ) );
+		$this->assertNull( $degraded->verify( $document, $usable->sign( $document ) ) );
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public function unusableMaterialProvider(): array {
+		return array(
+			'empty'       => array( '' ),
+			'placeholder' => array( 'put your unique phrase here' ),
 		);
 	}
 }
@@ -534,6 +545,10 @@ class FieldSignature {
 	}
 
 	public function sign( string $document ): string {
+		if ( ! $this->hasUsableMaterial() ) {
+			return '';
+		}
+
 		return hash_hmac( 'sha256', $document, $this->key() );
 	}
 
@@ -542,6 +557,10 @@ class FieldSignature {
 	 *                                  document cannot be trusted.
 	 */
 	public function verify( string $document, string $signature ): ?array {
+		if ( ! $this->hasUsableMaterial() ) {
+			return null;
+		}
+
 		if ( '' === $signature || strlen( $document ) > self::MAX_DOCUMENT_BYTES ) {
 			return null;
 		}
@@ -584,11 +603,37 @@ class FieldSignature {
 	}
 
 	/**
+	 * Whether the site has usable salt material, mirroring
+	 * Encryption::isAvailable() including its placeholder check.
+	 */
+	private function hasUsableMaterial(): bool {
+		$material = trim( $this->material() );
+
+		if ( '' === $material ) {
+			return false;
+		}
+
+		return ! str_contains( $material, 'put your unique phrase here' );
+	}
+
+	/**
 	 * Unlike Encryption::key(), this deliberately does not throw when the
-	 * salts are unusable. It runs inside render.php, where an exception
-	 * would white-screen the page. The degraded case is unreachable in
-	 * practice: Encryption throws first, so a site without salts cannot
-	 * store an API key, cannot hold a connection, and renders no form.
+	 * salts are unusable: it runs inside render.php, where an exception
+	 * would white-screen the page. It fails closed instead.
+	 *
+	 * Salts can become unusable *after* a connection was saved -- wp-config
+	 * regenerated, a restore into a new environment, a secrets rotation --
+	 * and forms keep rendering when they do: ConnectionRepository::all()
+	 * catches the decrypt failure and substitutes an empty api_key rather
+	 * than dropping the connection, and render.php gates only on the block
+	 * attributes. Deriving a key from empty material on that site would
+	 * produce a fixed value, identical across every affected install and
+	 * derivable from this file, forging the very allowlist this class
+	 * exists to enforce.
+	 *
+	 * So sign() returns '' and verify() returns null when material is
+	 * unusable. The result is the degradation the design already specifies
+	 * for a bad signature: custom fields are dropped, the signup survives.
 	 */
 	private function key(): string {
 		return hash( 'sha256', 'notifuse-custom-fields|' . $this->material(), true );
