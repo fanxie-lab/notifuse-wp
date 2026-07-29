@@ -8,6 +8,7 @@ use Notifuse\WP\Connections\Connection;
 use Notifuse\WP\Connections\ConnectionRepository;
 use Notifuse\WP\Connections\Encryption;
 use Notifuse\WP\Storage\SignupTable;
+use Notifuse\WP\Subscribe\FieldSignature;
 use Notifuse\WP\Subscribe\OutcomeResolver;
 use Notifuse\WP\Subscribe\SubscribeService;
 use WP_UnitTestCase;
@@ -277,5 +278,199 @@ class SubscribeServiceTest extends WP_UnitTestCase {
 		// ...but the real cause is still recorded for the admin.
 		$row = $this->table->find( $result->signup_id );
 		$this->assertStringContainsString( 'mail.example.com', $row['last_error'] );
+	}
+
+	private function signature(): FieldSignature {
+		return new FieldSignature( 'test-key-material' );
+	}
+
+	/**
+	 * @param array<int, array<string, mixed>> $fields
+	 * @param array<string, string>            $values
+	 * @return array<string, mixed>
+	 */
+	private function withCustom( array $fields, array $values ): array {
+		$document = $this->signature()->document( $fields );
+
+		return $this->input(
+			array(
+				'custom'           => $values,
+				'fields_document'  => $document,
+				'fields_signature' => $this->signature()->sign( $document ),
+			)
+		);
+	}
+
+	private function serviceWithSignature(): SubscribeService {
+		return new SubscribeService(
+			$this->connections,
+			$this->table,
+			new OutcomeResolver(),
+			static fn( Connection $c ): Client => new Client( $c->base_url, $c->api_key ),
+			$this->signature()
+		);
+	}
+
+	public function test_a_signed_custom_field_reaches_the_contact_payload(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_1' ) ),
+				array( 'custom_string_1' => 'Acme' )
+			)
+		);
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertSame( 'Acme', $body['contact']['custom_string_1'] );
+	}
+
+	public function test_an_unsigned_slot_is_stripped_from_the_contact_payload(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_1' ) ),
+				array( 'custom_string_1' => 'Acme', 'custom_string_4' => 'sneaked in' )
+			)
+		);
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertSame( 'Acme', $body['contact']['custom_string_1'] );
+		$this->assertArrayNotHasKey( 'custom_string_4', $body['contact'] );
+	}
+
+	public function test_a_forged_signature_drops_the_fields_but_still_subscribes(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$input                     = $this->withCustom(
+			array( array( 'slot' => 'custom_string_1' ) ),
+			array( 'custom_string_1' => 'Acme' )
+		);
+		$input['fields_signature'] = str_repeat( 'a', 64 );
+
+		$result = $this->serviceWithSignature()->subscribe( $input );
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertSame( OutcomeResolver::OUTCOME_PENDING, $result->outcome );
+		$this->assertGreaterThan( 0, $result->signup_id );
+		$this->assertArrayNotHasKey( 'custom_string_1', $body['contact'] );
+	}
+
+	public function test_a_submission_without_any_custom_fields_is_unchanged(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$result = $this->serviceWithSignature()->subscribe( $this->input() );
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertSame( OutcomeResolver::OUTCOME_PENDING, $result->outcome );
+		$this->assertSame( 'ada@example.com', $body['contact']['email'] );
+	}
+
+	public function test_a_blank_required_slot_is_rejected_without_writing_a_row(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$result = $this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_1', 'required' => true ) ),
+				array( 'custom_string_1' => '   ' )
+			)
+		);
+
+		$this->assertSame( OutcomeResolver::OUTCOME_ERROR, $result->outcome );
+		$this->assertSame( 0, $result->signup_id );
+		$this->assertSame( 0, $this->table->count() );
+		$this->assertSame( array(), $this->requests );
+	}
+
+	public function test_an_optional_blank_slot_is_simply_omitted(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_1', 'required' => false ) ),
+				array( 'custom_string_1' => '' )
+			)
+		);
+
+		$body = json_decode( $this->requests[0]['args']['body'], true );
+
+		$this->assertArrayNotHasKey( 'custom_string_1', $body['contact'] );
+	}
+
+	public function test_accepted_values_are_mirrored_into_payload_json(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$result = $this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_1' ) ),
+				array( 'custom_string_1' => 'Acme' )
+			)
+		);
+
+		$row = $this->table->find( $result->signup_id );
+
+		$this->assertSame(
+			array( 'custom_string_1' => 'Acme' ),
+			json_decode( (string) $row['payload_json'], true )
+		);
+	}
+
+	public function test_payload_json_survives_a_transport_failure(): void {
+		add_filter(
+			'pre_http_request',
+			static fn() => new \WP_Error( 'http_request_failed', 'down' ),
+			10,
+			3
+		);
+
+		$result = $this->serviceWithSignature()->subscribe(
+			$this->withCustom(
+				array( array( 'slot' => 'custom_string_1' ) ),
+				array( 'custom_string_1' => 'Acme' )
+			)
+		);
+
+		$row = $this->table->find( $result->signup_id );
+
+		$this->assertSame( 'failed', $row['submit_state'] );
+		$this->assertSame(
+			array( 'custom_string_1' => 'Acme' ),
+			json_decode( (string) $row['payload_json'], true )
+		);
+	}
+
+	public function test_payload_json_survives_an_unknown_list(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$result = $this->serviceWithSignature()->subscribe(
+			array_merge(
+				$this->withCustom(
+					array( array( 'slot' => 'custom_string_1' ) ),
+					array( 'custom_string_1' => 'Acme' )
+				),
+				array( 'list_id' => 'gone' )
+			)
+		);
+
+		$row = $this->table->find( $result->signup_id );
+
+		$this->assertSame( OutcomeResolver::OUTCOME_ERROR, $result->outcome );
+		$this->assertSame(
+			array( 'custom_string_1' => 'Acme' ),
+			json_decode( (string) $row['payload_json'], true )
+		);
+	}
+
+	public function test_payload_json_is_null_when_nothing_was_captured(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$result = $this->serviceWithSignature()->subscribe( $this->input() );
+
+		$this->assertNull( $this->table->find( $result->signup_id )['payload_json'] );
 	}
 }

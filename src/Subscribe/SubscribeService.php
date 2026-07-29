@@ -23,14 +23,19 @@ class SubscribeService {
 	/** @var callable(Connection): Client */
 	private $client_factory;
 
+	private FieldSignature $signature;
+
 	public function __construct(
 		private ConnectionRepository $connections,
 		private SignupTable $table,
 		private OutcomeResolver $resolver,
-		?callable $client_factory = null
+		?callable $client_factory = null,
+		?FieldSignature $signature = null
 	) {
 		$this->client_factory = $client_factory
 			?? static fn( Connection $c ): Client => new Client( $c->base_url, $c->api_key );
+
+		$this->signature = $signature ?? new FieldSignature();
 	}
 
 	public function findList( Connection $connection, string $list_id ): ?ListDefinition {
@@ -67,6 +72,41 @@ class SubscribeService {
 			);
 		}
 
+		// Verified before anything else touches these values: the endpoint is
+		// unauthenticated, so the posted keys are attacker-controlled until
+		// the block's own signature says otherwise.
+		$allowed = $this->signature->verify(
+			(string) ( $input['fields_document'] ?? '' ),
+			(string) ( $input['fields_signature'] ?? '' )
+		);
+
+		if ( null === $allowed ) {
+			// A missing, malformed or forged document drops the custom values
+			// and lets the signup through. Spec section 7 holds that an outage
+			// never loses a lead; a bad signature must not either.
+			if ( '' !== (string) ( $input['fields_signature'] ?? '' ) ) {
+				$this->log( $connection, (string) ( $input['list_id'] ?? '' ), 'notifuse_bad_field_signature', 'custom fields dropped' );
+			}
+
+			$allowed = array();
+		}
+
+		$custom = CustomFields::filter(
+			is_array( $input['custom'] ?? null ) ? $input['custom'] : array(),
+			$allowed
+		);
+
+		if ( array() !== CustomFields::missingRequired( $allowed, $custom ) ) {
+			// Deliberately generic: labels are unsigned author text, and
+			// echoing one back would reflect it into the response for no
+			// benefit -- the browser already highlights the empty field.
+			return new SubscribeResult(
+				OutcomeResolver::OUTCOME_ERROR,
+				0,
+				__( 'Please fill in all required fields.', 'notifuse-wp' )
+			);
+		}
+
 		$list_id = (string) ( $input['list_id'] ?? '' );
 
 		$contact = array( 'email' => $email );
@@ -77,6 +117,8 @@ class SubscribeService {
 			}
 		}
 
+		$contact = array_merge( $contact, $custom );
+
 		$base_row = array(
 			'connection_id'  => $connection->id,
 			'workspace_id'   => $connection->workspace_id,
@@ -86,6 +128,7 @@ class SubscribeService {
 			'last_name'      => $contact['last_name'] ?? null,
 			'source_post_id' => isset( $input['source_post_id'] ) ? (int) $input['source_post_id'] : null,
 			'block_instance' => $this->nullable( $input['block_instance'] ?? null ),
+			'payload_json'   => array() !== $custom ? (string) wp_json_encode( $custom ) : null,
 		);
 
 		$list = $this->findList( $connection, $list_id );
