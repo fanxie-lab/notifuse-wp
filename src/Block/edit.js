@@ -19,6 +19,8 @@ import {
 	Button,
 } from '@wordpress/components';
 
+const CUSTOM_SLOTS = [ 1, 2, 3, 4, 5 ].map( ( n ) => `custom_string_${ n }` );
+
 export default function Edit( { attributes, setAttributes } ) {
 	const {
 		connectionId,
@@ -35,6 +37,7 @@ export default function Edit( { attributes, setAttributes } ) {
 		messageAlready,
 		messageError,
 		styleMode,
+		customFields,
 	} = attributes;
 
 	const [ connections, setConnections ] = useState( [] );
@@ -66,6 +69,38 @@ export default function Edit( { attributes, setAttributes } ) {
 	const connection = connections.find( ( c ) => c.id === connectionId );
 	const lists = connection ? connection.lists : [];
 	const list = lists.find( ( l ) => l.id === listId );
+
+	const customFieldLabels = connection?.custom_field_labels || {};
+
+	const toggleSlot = ( slot, enabled ) => {
+		if ( ! enabled ) {
+			setAttributes( {
+				customFields: customFields.filter( ( f ) => f.slot !== slot ),
+			} );
+			return;
+		}
+
+		setAttributes( {
+			customFields: [
+				...customFields,
+				{
+					slot,
+					// Seed from the workspace label so the common case needs
+					// no typing at all.
+					label: customFieldLabels[ slot ] || '',
+					required: false,
+				},
+			].sort( ( a, b ) => a.slot.localeCompare( b.slot ) ),
+		} );
+	};
+
+	const updateSlot = ( slot, patch ) => {
+		setAttributes( {
+			customFields: customFields.map( ( f ) =>
+				f.slot === slot ? { ...f, ...patch } : f
+			),
+		} );
+	};
 
 	// Private lists can only be reached through the authenticated endpoint,
 	// which always bypasses double opt-in. Say so rather than failing quietly.
@@ -225,6 +260,65 @@ export default function Edit( { attributes, setAttributes } ) {
 				</PanelBody>
 
 				<PanelBody
+					title={ __( 'Custom fields', 'notifuse-wp' ) }
+					initialOpen={ false }
+				>
+					<p>
+						{ __(
+							'Notifuse contacts have five fixed text slots. Turn on the ones this form should capture.',
+							'notifuse-wp'
+						) }
+					</p>
+
+					{ CUSTOM_SLOTS.map( ( slot ) => {
+						const entry = customFields.find( ( f ) => f.slot === slot );
+						const workspaceLabel = customFieldLabels[ slot ];
+
+						return (
+							<div key={ slot }>
+								<ToggleControl
+									label={
+										workspaceLabel
+											? `${ slot } — ${ workspaceLabel }`
+											: slot
+									}
+									checked={ !! entry }
+									onChange={ ( on ) => toggleSlot( slot, on ) }
+								/>
+
+								{ entry && (
+									<>
+										<TextControl
+											label={ __( 'Label', 'notifuse-wp' ) }
+											value={ entry.label }
+											onChange={ ( label ) =>
+												updateSlot( slot, { label } )
+											}
+										/>
+										<ToggleControl
+											label={ __( 'Required', 'notifuse-wp' ) }
+											checked={ !! entry.required }
+											onChange={ ( required ) =>
+												updateSlot( slot, { required } )
+											}
+										/>
+									</>
+								) }
+							</div>
+						);
+					} ) }
+
+					{ customFields.length > 0 && (
+						<Notice status="info" isDismissible={ false }>
+							{ __(
+								'Custom fields appear above the email input, in slot order.',
+								'notifuse-wp'
+							) }
+						</Notice>
+					) }
+				</PanelBody>
+
+				<PanelBody
 					title={ __( 'Confirmation messages', 'notifuse-wp' ) }
 					initialOpen={ false }
 				>
@@ -287,6 +381,15 @@ export default function Edit( { attributes, setAttributes } ) {
 							<input type="text" disabled />
 						</div>
 					) }
+					{ customFields.map( ( field ) => (
+						<div
+							key={ field.slot }
+							className="wp-block-notifuse-signup__field"
+						>
+							<label>{ field.label }</label>
+							<input type="text" disabled />
+						</div>
+					) ) }
 					<div className="wp-block-notifuse-signup__field">
 						<label>{ emailLabel }</label>
 						<input type="email" placeholder={ emailPlaceholder } disabled />
