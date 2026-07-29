@@ -41,6 +41,8 @@ class Plugin {
 			new \Notifuse\WP\Security\Honeypot(),
 			new \Notifuse\WP\Security\RateLimiter()
 		) )->register();
+
+		( new \Notifuse\WP\Rest\ListsController( $connections ) )->register();
 	}
 
 	public function version(): string {

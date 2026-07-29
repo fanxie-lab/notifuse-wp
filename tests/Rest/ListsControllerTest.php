@@ -1,0 +1,118 @@
+<?php
+declare( strict_types=1 );
+
+namespace Notifuse\WP\Tests\Rest;
+
+use Notifuse\WP\Connections\Connection;
+use Notifuse\WP\Connections\ConnectionRepository;
+use Notifuse\WP\Connections\Encryption;
+use WP_REST_Request;
+use WP_UnitTestCase;
+
+class ListsControllerTest extends WP_UnitTestCase {
+
+	public function set_up(): void {
+		parent::set_up();
+
+		delete_option( 'notifuse_connections' );
+
+		( new ConnectionRepository( new Encryption() ) )->save(
+			new Connection(
+				id: 'conn_test',
+				label: 'Production',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'secret-key',
+				lists_cache: array(
+					array( 'id' => 'news', 'name' => 'Newsletter', 'is_public' => true, 'is_double_optin' => true ),
+				),
+				cached_at: time()
+			)
+		);
+
+		do_action( 'rest_api_init' );
+	}
+
+	private function dispatch(): \WP_REST_Response {
+		return rest_get_server()->dispatch( new WP_REST_Request( 'GET', '/notifuse/v1/connections' ) );
+	}
+
+	public function test_the_route_is_registered(): void {
+		$this->assertArrayHasKey( '/notifuse/v1/connections', rest_get_server()->get_routes() );
+	}
+
+	public function test_an_anonymous_visitor_is_denied(): void {
+		wp_set_current_user( 0 );
+
+		$this->assertSame( 401, $this->dispatch()->get_status() );
+	}
+
+	public function test_a_subscriber_is_denied(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+
+		$this->assertSame( 403, $this->dispatch()->get_status() );
+	}
+
+	public function test_an_editor_receives_the_cached_connections(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+
+		$data = $this->dispatch()->get_data();
+
+		$this->assertCount( 1, $data );
+		$this->assertSame( 'conn_test', $data[0]['id'] );
+		$this->assertSame( 'Production', $data[0]['label'] );
+		$this->assertSame( 'news', $data[0]['lists'][0]['id'] );
+		$this->assertTrue( $data[0]['lists'][0]['is_double_optin'] );
+	}
+
+	public function test_the_api_key_is_never_returned(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+
+		$this->assertStringNotContainsString(
+			'secret-key',
+			wp_json_encode( $this->dispatch()->get_data() )
+		);
+	}
+
+	public function test_refresh_repopulates_the_list_cache(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		add_filter(
+			'pre_http_request',
+			static fn() => array(
+				'headers'  => array(),
+				'body'     => '{"lists":[{"id":"fresh","name":"Fresh","is_public":false,"is_double_optin":false}]}',
+				'response' => array( 'code' => 200, 'message' => '' ),
+			)
+		);
+
+		$request = new WP_REST_Request( 'GET', '/notifuse/v1/connections' );
+		$request->set_param( 'refresh', true );
+
+		$data = rest_get_server()->dispatch( $request )->get_data();
+
+		$this->assertSame( 'fresh', $data[0]['lists'][0]['id'] );
+		$this->assertTrue( $data[0]['supports_discovery'] );
+	}
+
+	public function test_a_failed_refresh_keeps_the_cache_and_flags_discovery_as_unsupported(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		add_filter(
+			'pre_http_request',
+			static fn() => array(
+				'headers'  => array(),
+				'body'     => 'not found',
+				'response' => array( 'code' => 404, 'message' => '' ),
+			)
+		);
+
+		$request = new WP_REST_Request( 'GET', '/notifuse/v1/connections' );
+		$request->set_param( 'refresh', true );
+
+		$data = rest_get_server()->dispatch( $request )->get_data();
+
+		$this->assertFalse( $data[0]['supports_discovery'] );
+		$this->assertSame( 'news', $data[0]['lists'][0]['id'] );
+	}
+}
