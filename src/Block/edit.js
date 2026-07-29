@@ -89,6 +89,8 @@ export default function Edit( { attributes, setAttributes } ) {
 					// no typing at all.
 					label: customFieldLabels[ slot ] || '',
 					required: false,
+					preset: false,
+					value: '',
 				},
 			].sort( ( a, b ) => a.slot.localeCompare( b.slot ) ),
 		} );
@@ -288,30 +290,83 @@ export default function Edit( { attributes, setAttributes } ) {
 
 								{ entry && (
 									<>
-										<TextControl
-											label={ __( 'Label', 'notifuse-wp' ) }
-											value={ entry.label }
-											onChange={ ( label ) =>
-												updateSlot( slot, { label } )
-											}
-										/>
 										<ToggleControl
-											label={ __( 'Required', 'notifuse-wp' ) }
-											checked={ !! entry.required }
-											onChange={ ( required ) =>
-												updateSlot( slot, { required } )
+											label={ __(
+												'Set a fixed value',
+												'notifuse-wp'
+											) }
+											checked={ !! entry.preset }
+											onChange={ ( preset ) =>
+												updateSlot( slot, { preset } )
+											}
+											help={
+												entry.preset
+													? __(
+															'Sent with every submission. Visitors do not see this field and cannot change it.',
+															'notifuse-wp'
+													  )
+													: __(
+															'Off: visitors fill this field in themselves.',
+															'notifuse-wp'
+													  )
 											}
 										/>
+
+										{ entry.preset ? (
+											<TextControl
+												label={ __( 'Value', 'notifuse-wp' ) }
+												value={ entry.value || '' }
+												maxLength={ 255 }
+												onChange={ ( value ) =>
+													updateSlot( slot, { value } )
+												}
+												help={ __(
+													'Leave empty and this slot is skipped entirely, rather than overwriting the contact with a blank.',
+													'notifuse-wp'
+												) }
+											/>
+										) : (
+											<>
+												<TextControl
+													label={ __( 'Label', 'notifuse-wp' ) }
+													value={ entry.label }
+													onChange={ ( label ) =>
+														updateSlot( slot, { label } )
+													}
+												/>
+												<ToggleControl
+													label={ __(
+														'Required',
+														'notifuse-wp'
+													) }
+													checked={ !! entry.required }
+													onChange={ ( required ) =>
+														updateSlot( slot, {
+															required,
+														} )
+													}
+												/>
+											</>
+										) }
 									</>
 								) }
 							</div>
 						);
 					} ) }
 
-					{ customFields.length > 0 && (
+					{ customFields.some( ( f ) => ! f.preset ) && (
 						<Notice status="info" isDismissible={ false }>
 							{ __(
-								'Custom fields appear above the email input, in slot order.',
+								'Visitor-filled fields appear above the email input, in slot order.',
+								'notifuse-wp'
+							) }
+						</Notice>
+					) }
+
+					{ customFields.some( ( f ) => f.preset ) && (
+						<Notice status="info" isDismissible={ false }>
+							{ __(
+								'Fixed values are sent with every submission from this block and never appear in the form.',
 								'notifuse-wp'
 							) }
 						</Notice>
@@ -381,15 +436,20 @@ export default function Edit( { attributes, setAttributes } ) {
 							<input type="text" disabled />
 						</div>
 					) }
-					{ customFields.map( ( field ) => (
-						<div
-							key={ field.slot }
-							className="wp-block-notifuse-signup__field"
-						>
-							<label>{ field.label }</label>
-							<input type="text" disabled />
-						</div>
-					) ) }
+					{ /* Preset slots are omitted: they render nothing on the
+					     front end, so showing them here would misrepresent
+					     the form. */ }
+					{ customFields
+						.filter( ( field ) => ! field.preset )
+						.map( ( field ) => (
+							<div
+								key={ field.slot }
+								className="wp-block-notifuse-signup__field"
+							>
+								<label>{ field.label }</label>
+								<input type="text" disabled />
+							</div>
+						) ) }
 					<div className="wp-block-notifuse-signup__field">
 						<label>{ emailLabel }</label>
 						<input type="email" placeholder={ emailPlaceholder } disabled />

@@ -178,12 +178,64 @@ class RenderTest extends WP_UnitTestCase {
 		$this->assertNotEmpty( $signature[1] ?? '' );
 
 		$this->assertSame(
-			array( 'custom_string_1' => true ),
+			array( 'custom_string_1' => array( 'required' => true, 'value' => null ) ),
 			( new FieldSignature() )->verify(
 				html_entity_decode( $document[1], ENT_QUOTES ),
 				$signature[1]
 			)
 		);
+	}
+
+	public function test_a_preset_slot_renders_no_input_at_all(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_string_2","preset":true,"value":"landing-a"}]'
+		);
+
+		// Neither a visible input nor a hidden one: the value travels inside
+		// the signed document, so anything in the DOM would be a leak of
+		// author-internal data and something for a visitor to tamper with.
+		$this->assertNull( $this->findInputTag( $html, 'custom_string_2' ) );
+	}
+
+	public function test_a_preset_value_never_appears_in_the_visible_markup(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_string_2","preset":true,"value":"secret-campaign-code"}]'
+		);
+
+		// It is legitimately present inside the signed document, so strip that
+		// before asserting: the claim is that it does not leak anywhere else.
+		preg_match( '/name="notifuse_fields"\s+value=\'([^\']*)\'/', $html, $document );
+		$this->assertNotEmpty( $document[1] ?? '' );
+
+		$outside_document = str_replace( $document[0], '', $html );
+
+		$this->assertStringNotContainsString( 'secret-campaign-code', $outside_document );
+	}
+
+	public function test_a_preset_slot_reaches_the_signed_document_with_its_value(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_string_2","preset":true,"value":"landing-a"}]'
+		);
+
+		preg_match( '/name="notifuse_fields"\s+value=\'([^\']*)\'/', $html, $document );
+		preg_match( '/name="notifuse_sig"\s+value="([^"]*)"/', $html, $signature );
+
+		$this->assertSame(
+			array( 'custom_string_2' => array( 'required' => false, 'value' => 'landing-a' ) ),
+			( new FieldSignature() )->verify(
+				html_entity_decode( $document[1], ENT_QUOTES ),
+				$signature[1]
+			)
+		);
+	}
+
+	public function test_a_visitor_field_still_renders_alongside_a_preset_one(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_string_1","label":"Company"},{"slot":"custom_string_2","preset":true,"value":"landing-a"}]'
+		);
+
+		$this->assertNotNull( $this->findInputTag( $html, 'custom_string_1' ) );
+		$this->assertNull( $this->findInputTag( $html, 'custom_string_2' ) );
 	}
 
 	public function test_an_unknown_slot_never_reaches_the_signed_document(): void {

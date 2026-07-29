@@ -49,6 +49,8 @@ foreach ( (array) ( $attributes['customFields'] ?? array() ) as $notifuse_entry 
 		'slot'     => $notifuse_slot,
 		'label'    => (string) ( $notifuse_entry['label'] ?? '' ),
 		'required' => ! empty( $notifuse_entry['required'] ),
+		'preset'   => ! empty( $notifuse_entry['preset'] ),
+		'value'    => (string) ( $notifuse_entry['value'] ?? '' ),
 	);
 }
 
@@ -114,6 +116,15 @@ echo get_block_wrapper_attributes(
 		}
 
 		foreach ( $notifuse_custom as $notifuse_index => $notifuse_entry ) {
+			// A preset slot renders nothing at all -- not even a hidden input.
+			// Its value rides inside the signed document, so the server reads
+			// it from there; emitting a copy here would hand the visitor
+			// something to tamper with for no gain, and putting it in the DOM
+			// would leak author-internal data like a campaign code.
+			if ( $notifuse_entry['preset'] ) {
+				continue;
+			}
+
 			$notifuse_field(
 				$notifuse_entry['slot'],
 				'text',

@@ -33,9 +33,95 @@ class FieldSignatureTest extends WP_UnitTestCase {
 		);
 
 		$this->assertSame(
-			array( 'custom_string_1' => true, 'custom_string_3' => false ),
+			array(
+				'custom_string_1' => array( 'required' => true, 'value' => null ),
+				'custom_string_3' => array( 'required' => false, 'value' => null ),
+			),
 			$this->signature->verify( $document, $sig )
 		);
+	}
+
+	public function test_a_preset_slot_carries_its_value_and_is_never_required(): void {
+		list( $document, $sig ) = $this->signed(
+			array(
+				// `required` is deliberately set to prove it is ignored: a slot
+				// the visitor never sees cannot be one they failed to fill in.
+				array( 'slot' => 'custom_string_2', 'preset' => true, 'value' => 'landing-a', 'required' => true ),
+			)
+		);
+
+		$this->assertSame(
+			array( 'custom_string_2' => array( 'required' => false, 'value' => 'landing-a' ) ),
+			$this->signature->verify( $document, $sig )
+		);
+	}
+
+	public function test_a_preset_slot_with_a_blank_value_is_dropped_entirely(): void {
+		list( $document, $sig ) = $this->signed(
+			array( array( 'slot' => 'custom_string_2', 'preset' => true, 'value' => '   ' ) )
+		);
+
+		$this->assertSame( '[]', $document );
+		$this->assertSame( array(), $this->signature->verify( $document, $sig ) );
+	}
+
+	public function test_a_preset_value_is_capped_at_the_slot_width(): void {
+		$document = $this->signature->document(
+			array( array( 'slot' => 'custom_string_1', 'preset' => true, 'value' => str_repeat( 'é', 300 ) ) )
+		);
+
+		$decoded = json_decode( $document, true );
+
+		$this->assertSame( 255, mb_strlen( $decoded[0]['v'] ) );
+	}
+
+	public function test_tampering_with_a_preset_value_invalidates_the_document(): void {
+		list( $document, $sig ) = $this->signed(
+			array( array( 'slot' => 'custom_string_1', 'preset' => true, 'value' => 'free-tier' ) )
+		);
+
+		$forged = str_replace( 'free-tier', 'paid-tier', $document );
+
+		$this->assertNull( $this->signature->verify( $forged, $sig ) );
+	}
+
+	public function test_a_non_string_preset_value_falls_back_to_visitor_supplied(): void {
+		// Hand-built rather than produced by document(), to prove verify()
+		// tolerates a malformed document without casting an array to "Array"
+		// and shipping that to Notifuse as a preset value.
+		$document = (string) wp_json_encode(
+			array( array( 's' => 'custom_string_1', 'v' => array( 'nope' ) ) )
+		);
+
+		$this->assertSame(
+			array( 'custom_string_1' => array( 'required' => false, 'value' => null ) ),
+			$this->signature->verify( $document, $this->signature->sign( $document ) )
+		);
+	}
+
+	public function test_a_document_written_before_presets_existed_still_verifies(): void {
+		// The exact bytes render.php emitted prior to preset support. Pages
+		// cached across the upgrade must keep working.
+		$legacy = '[{"s":"custom_string_1","r":true}]';
+
+		$this->assertSame(
+			array( 'custom_string_1' => array( 'required' => true, 'value' => null ) ),
+			$this->signature->verify( $legacy, $this->signature->sign( $legacy ) )
+		);
+	}
+
+	public function test_split_separates_preset_values_from_visitor_slots(): void {
+		list( $document, $sig ) = $this->signed(
+			array(
+				array( 'slot' => 'custom_string_1', 'required' => true ),
+				array( 'slot' => 'custom_string_2', 'preset' => true, 'value' => 'landing-a' ),
+			)
+		);
+
+		$split = FieldSignature::split( (array) $this->signature->verify( $document, $sig ) );
+
+		$this->assertSame( array( 'custom_string_2' => 'landing-a' ), $split['preset'] );
+		$this->assertSame( array( 'custom_string_1' => true ), $split['visitor'] );
 	}
 
 	public function test_the_document_is_stable_regardless_of_input_order(): void {

@@ -13,14 +13,27 @@ namespace Notifuse\WP\Subscribe;
  * request can write contact attributes. So the block signs the slots it
  * declares, and the server accepts nothing else.
  *
- * What this guarantees, precisely: an attacker cannot write into a slot
- * that no block on this site exposes. It does NOT stop garbage arriving in
- * a slot a real form does expose -- nothing can, it is an open form. The
- * honeypot, time-trap and rate limiter remain the only defence there.
+ * A slot is configured one of two ways, and the guarantee differs sharply
+ * between them:
+ *
+ * - **Preset** (`v` present). The author fixed the value in the editor; no
+ *   input is rendered and the visitor never sees it. The value travels
+ *   inside the signed document, so the server reads it from there and never
+ *   from the request body. It is therefore not tamperable at all: altering
+ *   it invalidates the signature, and there is no unsigned copy to attack.
+ * - **Visitor-supplied** (`r` present, no `v`). The document authorises the
+ *   slot but says nothing about its contents. An attacker cannot write into
+ *   a slot no block on this site exposes, but nothing stops garbage in a
+ *   slot a real form does expose -- it is an open form. The honeypot,
+ *   time-trap and rate limiter remain the only defence there.
  *
  * The signature covers the block's configuration, never the visitor, so it
  * is byte-identical for every visitor and survives full-page caching. This
  * is the same constraint that shaped view.js's timestamp handling.
+ *
+ * A document written before preset values existed carries only `s`/`r`
+ * pairs. It still verifies, and every slot in it reads back as
+ * visitor-supplied -- so pages cached across the upgrade keep working.
  */
 class FieldSignature {
 
@@ -28,11 +41,12 @@ class FieldSignature {
 	public const SIGNATURE_INPUT = 'notifuse_sig';
 
 	/**
-	 * Five entries serialise to roughly 170 bytes. The cap exists so a
-	 * multi-megabyte body cannot be pushed through hash_hmac() before it is
-	 * rejected.
+	 * Five visitor-supplied entries serialise to roughly 170 bytes; five
+	 * preset entries at the full CustomFields::MAX_LENGTH carry their values
+	 * too, so about 1.5 KB. The cap exists so a multi-megabyte body cannot be
+	 * pushed through hash_hmac() before it is rejected.
 	 */
-	public const MAX_DOCUMENT_BYTES = 512;
+	public const MAX_DOCUMENT_BYTES = 2048;
 
 	/**
 	 * Salt material backing the key. Injectable so tests can prove that a
@@ -50,7 +64,13 @@ class FieldSignature {
 	 * them out of the signed document means no author-controlled text has
 	 * to be echoed back to justify a verification failure.
 	 *
-	 * @param array<int, array{slot?: string, label?: string, required?: bool}> $fields
+	 * A preset entry carries its value as `v` and omits `r`: nothing about it
+	 * is visitor-facing, so required-ness is meaningless. Values are capped at
+	 * CustomFields::MAX_LENGTH here, because the upstream column is
+	 * VARCHAR(255) and a longer value would be rejected at submit time on
+	 * every single submission rather than caught once by the author.
+	 *
+	 * @param array<int, array{slot?: string, label?: string, required?: bool, preset?: bool, value?: string}> $fields
 	 */
 	public function document( array $fields ): string {
 		$entries = array();
@@ -66,17 +86,26 @@ class FieldSignature {
 				continue;
 			}
 
-			$entries[ $slot ] = ! empty( $field['required'] );
+			if ( empty( $field['preset'] ) ) {
+				$entries[ $slot ] = array( 's' => $slot, 'r' => ! empty( $field['required'] ) );
+				continue;
+			}
+
+			$value = mb_substr( trim( (string) ( $field['value'] ?? '' ) ), 0, CustomFields::MAX_LENGTH );
+
+			// A preset slot with nothing in it would send an empty string to
+			// Notifuse on every submission, overwriting whatever the contact
+			// already had. Dropping it is the safer reading of "not filled in".
+			if ( '' === $value ) {
+				continue;
+			}
+
+			$entries[ $slot ] = array( 's' => $slot, 'v' => $value );
 		}
 
 		ksort( $entries );
 
-		$document = array();
-		foreach ( $entries as $slot => $required ) {
-			$document[] = array( 's' => $slot, 'r' => $required );
-		}
-
-		return (string) wp_json_encode( $document );
+		return (string) wp_json_encode( array_values( $entries ) );
 	}
 
 	/**
@@ -93,8 +122,10 @@ class FieldSignature {
 	}
 
 	/**
-	 * @return array<string, bool>|null Slot => required, or null when the
-	 *                                  document cannot be trusted.
+	 * @return array<string, array{required: bool, value: ?string}>|null
+	 *         Slot => spec, or null when the document cannot be trusted. A
+	 *         non-null `value` means the slot is preset: the caller must use
+	 *         that value and must not read the slot from the request body.
 	 */
 	public function verify( string $document, string $signature ): ?array {
 		if ( '' === $signature || strlen( $document ) > self::MAX_DOCUMENT_BYTES ) {
@@ -127,10 +158,45 @@ class FieldSignature {
 				continue;
 			}
 
-			$allowed[ $slot ] = ! empty( $entry['r'] );
+			// A `v` that is not a string is a malformed document, not a preset
+			// worth salvaging -- fall back to visitor-supplied rather than
+			// casting an array to "Array" and sending that to Notifuse.
+			$value = isset( $entry['v'] ) && is_string( $entry['v'] ) ? $entry['v'] : null;
+
+			$allowed[ $slot ] = array(
+				'required' => null === $value && ! empty( $entry['r'] ),
+				'value'    => $value,
+			);
 		}
 
 		return $allowed;
+	}
+
+	/**
+	 * Split a verified document into preset values and visitor-writable slots.
+	 *
+	 * Preset values are returned separately precisely so a caller cannot
+	 * accidentally route them through request-body filtering: they came from
+	 * inside the signature and are already trustworthy, and the slots they
+	 * occupy must not appear in the visitor allowlist at all.
+	 *
+	 * @param array<string, array{required: bool, value: ?string}> $allowed
+	 * @return array{preset: array<string, string>, visitor: array<string, bool>}
+	 */
+	public static function split( array $allowed ): array {
+		$preset  = array();
+		$visitor = array();
+
+		foreach ( $allowed as $slot => $spec ) {
+			if ( is_string( $spec['value'] ?? null ) ) {
+				$preset[ $slot ] = $spec['value'];
+				continue;
+			}
+
+			$visitor[ $slot ] = ! empty( $spec['required'] );
+		}
+
+		return array( 'preset' => $preset, 'visitor' => $visitor );
 	}
 
 	private function material(): string {
