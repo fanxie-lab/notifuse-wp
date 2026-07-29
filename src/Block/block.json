@@ -41,7 +41,8 @@
     "messageActive":    { "type": "string", "default": "You're subscribed. Welcome!" },
     "messageAlready":   { "type": "string", "default": "You're already on this list." },
     "messageError":     { "type": "string", "default": "Something went wrong. Please try again." },
-    "styleMode":        { "type": "string", "default": "inherit" }
+    "styleMode":        { "type": "string", "default": "inherit" },
+    "customFields":     { "type": "array",  "default": [] }
   },
   "editorScript": "file:../../build/editor.js",
   "style": "file:../../build/style-editor.css",

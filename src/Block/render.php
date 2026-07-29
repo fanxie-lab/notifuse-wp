@@ -16,6 +16,8 @@
 declare( strict_types=1 );
 
 use Notifuse\WP\Security\Honeypot;
+use Notifuse\WP\Subscribe\CustomFields;
+use Notifuse\WP\Subscribe\FieldSignature;
 
 $notifuse_connection = (string) ( $attributes['connectionId'] ?? '' );
 $notifuse_list       = (string) ( $attributes['listId'] ?? '' );
@@ -27,6 +29,32 @@ if ( '' === $notifuse_connection || '' === $notifuse_list ) {
 
 $notifuse_instance = wp_unique_id( 'notifuse-signup-' );
 $notifuse_style    = 'baseline' === ( $attributes['styleMode'] ?? 'inherit' ) ? ' is-style-baseline' : '';
+
+// Normalised here rather than trusted: post content is editable by any user
+// who can edit the post, and the signed document must only ever describe
+// slots this plugin actually supports.
+$notifuse_custom = array();
+foreach ( (array) ( $attributes['customFields'] ?? array() ) as $notifuse_entry ) {
+	if ( ! is_array( $notifuse_entry ) ) {
+		continue;
+	}
+
+	$notifuse_slot = (string) ( $notifuse_entry['slot'] ?? '' );
+
+	if ( ! CustomFields::isSlot( $notifuse_slot ) ) {
+		continue;
+	}
+
+	$notifuse_custom[ $notifuse_slot ] = array(
+		'slot'     => $notifuse_slot,
+		'label'    => (string) ( $notifuse_entry['label'] ?? '' ),
+		'required' => ! empty( $notifuse_entry['required'] ),
+	);
+}
+
+$notifuse_custom    = array_values( $notifuse_custom );
+$notifuse_signature = new FieldSignature();
+$notifuse_document  = $notifuse_signature->document( $notifuse_custom );
 
 /**
  * Render one labelled text field.
@@ -85,6 +113,21 @@ echo get_block_wrapper_attributes(
 			);
 		}
 
+		foreach ( $notifuse_custom as $notifuse_index => $notifuse_entry ) {
+			$notifuse_field(
+				$notifuse_entry['slot'],
+				'text',
+				$notifuse_entry['label'],
+				'',
+				$notifuse_instance . '-custom-' . $notifuse_index,
+				$notifuse_entry['required'],
+				// "off" rather than a real token: what a slot means is
+				// site-specific, so any guess ("organization", "url") would
+				// have browsers autofilling unrelated saved values into it.
+				'off'
+			);
+		}
+
 		$notifuse_field(
 			'email',
 			'email',
@@ -113,6 +156,18 @@ echo get_block_wrapper_attributes(
 			type="hidden"
 			name="<?php echo esc_attr( Honeypot::TIMESTAMP_FIELD ); ?>"
 			value="<?php echo esc_attr( (string) time() ); ?>"
+		/>
+
+		<input
+			type="hidden"
+			name="<?php echo esc_attr( FieldSignature::FIELDS_INPUT ); ?>"
+			value='<?php echo esc_attr( $notifuse_document ); ?>'
+		/>
+
+		<input
+			type="hidden"
+			name="<?php echo esc_attr( FieldSignature::SIGNATURE_INPUT ); ?>"
+			value="<?php echo esc_attr( $notifuse_signature->sign( $notifuse_document ) ); ?>"
 		/>
 
 		<div class="wp-block-notifuse-signup__submit">

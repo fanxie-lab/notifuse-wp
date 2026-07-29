@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace Notifuse\WP\Tests\Block;
 
 use Notifuse\WP\Security\Honeypot;
+use Notifuse\WP\Subscribe\FieldSignature;
 use WP_UnitTestCase;
 
 class RenderTest extends WP_UnitTestCase {
@@ -15,6 +16,26 @@ class RenderTest extends WP_UnitTestCase {
 
 	private function render( string $extra_attrs = '' ): string {
 		return do_blocks( '<!-- wp:notifuse/signup {"connectionId":"conn_test","listId":"news"' . $extra_attrs . '} /-->' );
+	}
+
+	/**
+	 * Find the markup of the single <input> tag carrying a given name
+	 * attribute, order-independent of whatever other attributes surround it.
+	 *
+	 * Used instead of a bare regex like `/name="x"[^>]*required/` so that
+	 * assertions about one attribute (e.g. `required`) do not silently
+	 * depend on the order render.php happens to emit the others in.
+	 */
+	private function findInputTag( string $html, string $name ): ?string {
+		preg_match_all( '/<input\b[^>]*>/s', $html, $matches );
+
+		foreach ( $matches[0] as $input ) {
+			if ( str_contains( $input, 'name="' . $name . '"' ) ) {
+				return $input;
+			}
+		}
+
+		return null;
 	}
 
 	public function test_the_block_type_is_registered(): void {
@@ -94,6 +115,118 @@ class RenderTest extends WP_UnitTestCase {
 			'/clip:\s*rect\(\s*1px/',
 			(string) file_get_contents( $path ),
 			'The built stylesheet must contain the honeypot-hiding rule — without it the honeypot is visible to real visitors, who fill it in and are rejected as bots.'
+		);
+	}
+
+	public function test_an_enabled_slot_renders_a_labelled_input(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_string_1","label":"Company","required":false}]'
+		);
+
+		$this->assertStringContainsString( 'name="custom_string_1"', $html );
+
+		// A bare assertStringContainsString( 'Company', $html ) would pass
+		// even if the label were never associated with the field -- the word
+		// need only appear somewhere in the page. Anchoring to a <label>
+		// element proves it was actually rendered as the field's label.
+		$this->assertMatchesRegularExpression( '/<label[^>]*>Company<\/label>/', $html );
+	}
+
+	public function test_a_required_slot_renders_the_required_attribute(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_string_1","label":"Company","required":true}]'
+		);
+
+		// A regex like /name="custom_string_1"[^>]*required/ would silently
+		// depend on `required` being emitted after `name` within the tag.
+		// Isolating the specific <input> tag first, then asserting on its
+		// contents, does not care about attribute order.
+		$input = $this->findInputTag( $html, 'custom_string_1' );
+
+		$this->assertNotNull( $input, 'Expected an <input> tag named custom_string_1.' );
+		$this->assertStringContainsString( 'required', (string) $input );
+	}
+
+	public function test_a_non_required_slot_does_not_render_the_required_attribute(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_string_1","label":"Company","required":false}]'
+		);
+
+		$input = $this->findInputTag( $html, 'custom_string_1' );
+
+		$this->assertNotNull( $input, 'Expected an <input> tag named custom_string_1.' );
+		$this->assertStringNotContainsString( 'required', (string) $input );
+	}
+
+	public function test_an_unknown_slot_is_not_rendered(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_number_1","label":"Score"}]'
+		);
+
+		$this->assertStringNotContainsString( 'custom_number_1', $html );
+	}
+
+	public function test_the_rendered_signature_verifies_against_the_rendered_document(): void {
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_string_1","label":"Company","required":true}]'
+		);
+
+		preg_match( '/name="notifuse_fields"\s+value=\'([^\']*)\'/', $html, $document );
+		preg_match( '/name="notifuse_sig"\s+value="([^"]*)"/', $html, $signature );
+
+		$this->assertNotEmpty( $document[1] ?? '' );
+		$this->assertNotEmpty( $signature[1] ?? '' );
+
+		$this->assertSame(
+			array( 'custom_string_1' => true ),
+			( new FieldSignature() )->verify(
+				html_entity_decode( $document[1], ENT_QUOTES ),
+				$signature[1]
+			)
+		);
+	}
+
+	public function test_an_unknown_slot_never_reaches_the_signed_document(): void {
+		// isSlot() already rejects "custom_number_1" before rendering, but
+		// that alone does not prove the *signed document* excludes it too --
+		// a bug that filtered the visible inputs while still signing the raw
+		// attribute would still pass the previous two tests. Decoding the
+		// document itself closes that gap.
+		$html = $this->render(
+			',"customFields":[{"slot":"custom_number_1","label":"Score","required":true}]'
+		);
+
+		preg_match( '/name="notifuse_fields"\s+value=\'([^\']*)\'/', $html, $document );
+
+		$this->assertNotEmpty( $document[1] ?? '' );
+
+		$decoded = json_decode( html_entity_decode( $document[1], ENT_QUOTES ), true );
+
+		$this->assertSame( array(), $decoded );
+	}
+
+	public function test_a_block_with_no_custom_fields_still_emits_a_signed_empty_document(): void {
+		$html = $this->render();
+
+		$this->assertStringContainsString( 'name="notifuse_fields"', $html );
+		$this->assertStringContainsString( 'name="notifuse_sig"', $html );
+
+		preg_match( '/name="notifuse_fields"\s+value=\'([^\']*)\'/', $html, $document );
+		preg_match( '/name="notifuse_sig"\s+value="([^"]*)"/', $html, $signature );
+
+		// The two assertStringContainsString() checks above would also pass
+		// for two empty hidden inputs -- proving the names are present, not
+		// that a real, verifiable signature was produced. Decoding and
+		// verifying closes that gap.
+		$this->assertNotEmpty( $document[1] ?? '' );
+		$this->assertNotEmpty( $signature[1] ?? '' );
+
+		$this->assertSame(
+			array(),
+			( new FieldSignature() )->verify(
+				html_entity_decode( $document[1], ENT_QUOTES ),
+				$signature[1]
+			)
 		);
 	}
 }

@@ -64,6 +64,13 @@ function handleSubmit( block, form, event ) {
 		email: data.get( 'email' ) || '',
 		first_name: data.get( 'first_name' ) || '',
 		last_name: data.get( 'last_name' ) || '',
+		custom: Object.fromEntries(
+			Array.from( data.entries() ).filter( ( [ key ] ) =>
+				key.startsWith( 'custom_string_' )
+			)
+		),
+		notifuse_fields: data.get( 'notifuse_fields' ) || '',
+		notifuse_sig: data.get( 'notifuse_sig' ) || '',
 		notifuse_hp: data.get( 'notifuse_hp' ) || '',
 		notifuse_ts: parseInt( data.get( 'notifuse_ts' ), 10 ) || 0,
 	};
