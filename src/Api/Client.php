@@ -29,7 +29,24 @@ class Client {
 		$url = $this->base_url . $path;
 
 		if ( array() !== $query ) {
-			$url = add_query_arg( $query, $url );
+			// Values are encoded here, not by add_query_arg(): that goes
+			// through build_query(), which is _http_build_query( ...,
+			// $urlencode = false ), so values reach the URL verbatim. Every
+			// other caller passes alphanumerics and never notices, but the
+			// reconciler passes an opaque server cursor -- one containing +,
+			// =, & or # would produce a malformed request, and a + silently
+			// decodes server-side as a space, yielding an invalid cursor that
+			// either 400s or re-serves page one until the page cap trips.
+			//
+			// add_query_arg() applies urlencode_deep() only to params already
+			// present in the URL it is given, and merges these in afterwards
+			// untouched, so nothing is double-encoded.
+			$encoded = array();
+			foreach ( $query as $key => $value ) {
+				$encoded[ rawurlencode( (string) $key ) ] = rawurlencode( (string) $value );
+			}
+
+			$url = add_query_arg( $encoded, $url );
 		}
 
 		return $this->request( 'GET', $url, array( 'headers' => $this->headers( true ) ) );

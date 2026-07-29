@@ -40,16 +40,7 @@ class SignupsPage {
 		$connection_id = isset( $_POST['connection_id'] ) ? sanitize_text_field( wp_unslash( $_POST['connection_id'] ) ) : '';
 		$list_id       = isset( $_POST['list_id'] ) ? sanitize_text_field( wp_unslash( $_POST['list_id'] ) ) : '';
 
-		$result = $this->reconciler->reconcile( $connection_id, $list_id );
-
-		$message = '' !== $result['error']
-			? $result['error']
-			: sprintf(
-				/* translators: 1: contacts scanned, 2: rows updated. */
-				__( 'Scanned %1$d contacts, updated %2$d.', 'notifuse-wp' ),
-				$result['scanned'],
-				$result['updated']
-			);
+		$message = $this->syncMessage( $this->reconciler->reconcile( $connection_id, $list_id ) );
 
 		wp_safe_redirect(
 			add_query_arg(
@@ -61,6 +52,38 @@ class SignupsPage {
 			)
 		);
 		exit;
+	}
+
+	/**
+	 * Summarise one reconcile() run for the admin notice.
+	 *
+	 * Split out of handleSync() because that ends in a redirect and an exit().
+	 *
+	 * @param array{scanned: int, updated: int, error: string, truncated: bool} $result Reconcile outcome.
+	 */
+	public function syncMessage( array $result ): string {
+		if ( '' !== $result['error'] ) {
+			return $result['error'];
+		}
+
+		$message = sprintf(
+			/* translators: 1: contacts scanned, 2: rows updated. */
+			__( 'Scanned %1$d contacts, updated %2$d.', 'notifuse-wp' ),
+			$result['scanned'],
+			$result['updated']
+		);
+
+		// A capped run and a complete run otherwise read identically, so the
+		// rest of a long list would stay stale with nobody told.
+		if ( ! empty( $result['truncated'] ) ) {
+			$message .= ' ' . sprintf(
+				/* translators: %d: contacts scanned before the run stopped. */
+				__( 'Stopped after %d contacts; run Sync now again to continue.', 'notifuse-wp' ),
+				$result['scanned']
+			);
+		}
+
+		return $message;
 	}
 
 	/**

@@ -32,16 +32,26 @@ class Reconciler {
 	}
 
 	/**
-	 * @return array{scanned: int, updated: int, error: string}
+	 * Pull one batch of statuses, up to $max_pages pages.
+	 *
+	 * `truncated` reports that the cap was hit with a live cursor still in
+	 * hand, i.e. the list is longer than this run covered. Without it a
+	 * 4,000-member list looks identical to a complete run: the caller is told
+	 * "scanned 1000, updated N" and roughly 3,000 contacts silently keep a
+	 * stale status. Spec section 9 asks for resumable; this is the honest
+	 * half of it -- the caller can at least say so and be run again.
+	 *
+	 * @return array{scanned: int, updated: int, error: string, truncated: bool}
 	 */
 	public function reconcile( string $connection_id, string $list_id, int $max_pages = 10 ): array {
 		$connection = $this->connections->find( $connection_id );
 
 		if ( null === $connection ) {
 			return array(
-				'scanned' => 0,
-				'updated' => 0,
-				'error'   => __( 'Unknown connection.', 'notifuse-wp' ),
+				'scanned'   => 0,
+				'updated'   => 0,
+				'error'     => __( 'Unknown connection.', 'notifuse-wp' ),
+				'truncated' => false,
 			);
 		}
 
@@ -68,9 +78,10 @@ class Reconciler {
 
 			if ( is_wp_error( $response ) ) {
 				return array(
-					'scanned' => $scanned,
-					'updated' => $updated,
-					'error'   => $response->get_error_message(),
+					'scanned'   => $scanned,
+					'updated'   => $updated,
+					'error'     => $response->get_error_message(),
+					'truncated' => false,
 				);
 			}
 
@@ -103,9 +114,12 @@ class Reconciler {
 		}
 
 		return array(
-			'scanned' => $scanned,
-			'updated' => $updated,
-			'error'   => '',
+			'scanned'   => $scanned,
+			'updated'   => $updated,
+			'error'     => '',
+			// A cursor still in hand after the last permitted page means the
+			// loop stopped early, not that the list ran out.
+			'truncated' => '' !== $cursor,
 		);
 	}
 

@@ -70,8 +70,40 @@ class ClientTest extends WP_UnitTestCase {
 		( new Client( 'https://mail.example.com', 'key' ) )
 			->get( '/api/contacts.list', array( 'workspace_id' => 'ws_1', 'limit' => 50 ) );
 
+		// Also guards the encoding added for opaque cursors: underscores and
+		// digits are unreserved, so it must leave ordinary params readable.
 		$this->assertStringContainsString( 'workspace_id=ws_1', $this->last_request['url'] );
 		$this->assertStringContainsString( 'limit=50', $this->last_request['url'] );
+	}
+
+	public function test_query_values_are_url_encoded(): void {
+		$this->fakeResponse( 200, '{}' );
+
+		// Notifuse cursors are opaque, so any of these can legitimately turn
+		// up in one. Unencoded, `+` decodes server-side as a space and `&`
+		// splits the value into a second parameter.
+		$cursor = 'a+b=c&d/e#f';
+
+		( new Client( 'https://mail.example.com', 'key' ) )
+			->get( '/api/contacts.list', array( 'cursor' => $cursor ) );
+
+		$this->assertStringContainsString( 'cursor=' . rawurlencode( $cursor ), $this->last_request['url'] );
+
+		// The real contract: it survives the round trip intact.
+		$parsed = array();
+		parse_str( (string) wp_parse_url( $this->last_request['url'], PHP_URL_QUERY ), $parsed );
+
+		$this->assertSame( $cursor, $parsed['cursor'] );
+	}
+
+	public function test_encoding_a_query_value_does_not_double_encode_it(): void {
+		$this->fakeResponse( 200, '{}' );
+
+		( new Client( 'https://mail.example.com', 'key' ) )
+			->get( '/api/contacts.list', array( 'email' => 'ada@example.com' ) );
+
+		$this->assertStringContainsString( 'email=ada%40example.com', $this->last_request['url'] );
+		$this->assertStringNotContainsString( '%2540', $this->last_request['url'] );
 	}
 
 	public function test_unauthenticated_post_omits_the_authorization_header(): void {
