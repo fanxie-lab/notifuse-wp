@@ -3,6 +3,7 @@ declare( strict_types=1 );
 
 namespace Notifuse\WP\Admin;
 
+use Notifuse\WP\Connections\Connection;
 use Notifuse\WP\Connections\ConnectionRepository;
 use Notifuse\WP\Storage\SignupTable;
 use WP_List_Table;
@@ -150,14 +151,68 @@ class SignupsListTable extends WP_List_Table {
 	public function column_email( array $item ): string {
 		$connection = $this->connections->find( (string) $item['connection_id'] );
 
-		if ( null === $connection ) {
-			return esc_html( (string) $item['email'] );
+		$email = null === $connection
+			? esc_html( (string) $item['email'] )
+			: sprintf(
+				'<a href="%s" target="_blank" rel="noopener">%s</a>',
+				esc_url( ( new Links( $connection ) )->contact( (string) $item['email'] ) ),
+				esc_html( (string) $item['email'] )
+			);
+
+		return $email . $this->customFieldDetail( $item, $connection );
+	}
+
+	/**
+	 * Captured custom field values, or an empty string when there are none.
+	 *
+	 * Rendered as a <details> inside the email cell rather than as its own
+	 * column: five arbitrary slots cannot become five columns without
+	 * wrecking the table on narrow screens, and most rows carry none. The
+	 * native element is keyboard-accessible without any JavaScript.
+	 *
+	 * payload_json is visitor-submitted text arriving through a public,
+	 * unauthenticated endpoint. Both the value and the label (which falls
+	 * back to the payload's own key when the connection has no cached label
+	 * for it) are escaped accordingly.
+	 *
+	 * @param array<string, mixed> $item
+	 */
+	private function customFieldDetail( array $item, ?Connection $connection ): string {
+		$decoded = json_decode( (string) ( $item['payload_json'] ?? '' ), true );
+
+		if ( ! is_array( $decoded ) || array() === $decoded ) {
+			return '';
+		}
+
+		$labels = null !== $connection ? $connection->custom_field_labels : array();
+
+		$rows = '';
+		foreach ( $decoded as $slot => $value ) {
+			if ( ! is_scalar( $value ) ) {
+				continue;
+			}
+
+			$rows .= sprintf(
+				'<dt>%s</dt><dd>%s</dd>',
+				esc_html( (string) ( $labels[ (string) $slot ] ?? $slot ) ),
+				esc_html( (string) $value )
+			);
+		}
+
+		if ( '' === $rows ) {
+			return '';
 		}
 
 		return sprintf(
-			'<a href="%s" target="_blank" rel="noopener">%s</a>',
-			esc_url( ( new Links( $connection ) )->contact( (string) $item['email'] ) ),
-			esc_html( (string) $item['email'] )
+			'<details class="notifuse-signup-custom"><summary>%s</summary><dl>%s</dl></details>',
+			esc_html(
+				sprintf(
+					/* translators: %d: number of captured custom field values. */
+					_n( '%d custom field', '%d custom fields', count( $decoded ), 'notifuse-wp' ),
+					count( $decoded )
+				)
+			),
+			$rows
 		);
 	}
 

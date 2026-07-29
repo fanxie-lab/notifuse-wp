@@ -5,6 +5,7 @@ namespace Notifuse\WP\Tests\Admin;
 
 use Notifuse\WP\Admin\SignupsListTable;
 use Notifuse\WP\Admin\SignupsPage;
+use Notifuse\WP\Connections\Connection;
 use Notifuse\WP\Connections\ConnectionRepository;
 use Notifuse\WP\Connections\Encryption;
 use Notifuse\WP\Storage\SignupTable;
@@ -53,6 +54,22 @@ class SignupsListTableTest extends WP_UnitTestCase {
 
 	private function listTable(): SignupsListTable {
 		return new SignupsListTable( $this->table, new ConnectionRepository( new Encryption() ) );
+	}
+
+	/**
+	 * @param array<string, string> $custom_field_labels
+	 */
+	private function saveConnection( string $id, array $custom_field_labels = array() ): void {
+		( new ConnectionRepository( new Encryption() ) )->save(
+			new Connection(
+				id: $id,
+				label: 'Test connection',
+				base_url: 'https://example.com',
+				workspace_id: 'ws_1',
+				api_key: 'key',
+				custom_field_labels: $custom_field_labels
+			)
+		);
 	}
 
 	/**
@@ -189,5 +206,135 @@ class SignupsListTableTest extends WP_UnitTestCase {
 		}
 
 		$this->assertNotNull( $this->table->find( $id ) );
+	}
+
+	public function test_captured_values_render_with_their_workspace_labels(): void {
+		// A loose assertion here (just "the value is present") would pass
+		// even if the implementation never consulted custom_field_labels at
+		// all, since the raw slot key would render just as well. Save a real
+		// connection with a label and assert the raw key is *absent* so this
+		// genuinely proves the label was looked up, not defaulted.
+		$this->saveConnection( 'conn_test', array( 'custom_string_1' => 'Company' ) );
+
+		$html = $this->listTable()->column_email(
+			array(
+				'email'         => 'ada@example.com',
+				'connection_id' => 'conn_test',
+				'payload_json'  => (string) wp_json_encode( array( 'custom_string_1' => 'Acme' ) ),
+			)
+		);
+
+		$this->assertStringContainsString( '<details', $html );
+		$this->assertStringContainsString( 'Company', $html );
+		$this->assertStringContainsString( 'Acme', $html );
+		$this->assertStringNotContainsString( 'custom_string_1', $html );
+	}
+
+	public function test_a_row_without_captured_values_renders_no_detail(): void {
+		$html = $this->listTable()->column_email(
+			array(
+				'email'         => 'ada@example.com',
+				'connection_id' => 'conn_test',
+				'payload_json'  => null,
+			)
+		);
+
+		$this->assertStringNotContainsString( '<details', $html );
+	}
+
+	public function test_malformed_payload_json_renders_no_detail(): void {
+		$html = $this->listTable()->column_email(
+			array(
+				'email'         => 'ada@example.com',
+				'connection_id' => 'conn_test',
+				'payload_json'  => 'not json',
+			)
+		);
+
+		$this->assertStringNotContainsString( '<details', $html );
+	}
+
+	public function test_a_payload_decoding_to_an_empty_array_renders_no_detail(): void {
+		$html = $this->listTable()->column_email(
+			array(
+				'email'         => 'ada@example.com',
+				'connection_id' => 'conn_test',
+				'payload_json'  => (string) wp_json_encode( array() ),
+			)
+		);
+
+		$this->assertStringNotContainsString( '<details', $html );
+	}
+
+	public function test_non_scalar_captured_values_are_skipped(): void {
+		$html = $this->listTable()->column_email(
+			array(
+				'email'         => 'ada@example.com',
+				'connection_id' => 'conn_test',
+				'payload_json'  => (string) wp_json_encode(
+					array(
+						'custom_string_1' => 'Kept value',
+						'custom_string_2' => array( 'nested' => 'skip me' ),
+					)
+				),
+			)
+		);
+
+		$this->assertStringContainsString( '<details', $html );
+		$this->assertStringContainsString( 'Kept value', $html );
+		$this->assertStringNotContainsString( 'skip me', $html );
+	}
+
+	public function test_captured_values_are_escaped(): void {
+		$html = $this->listTable()->column_email(
+			array(
+				'email'         => 'ada@example.com',
+				'connection_id' => 'conn_test',
+				'payload_json'  => (string) wp_json_encode(
+					array( 'custom_string_1' => '<script>alert(1)</script>' )
+				),
+			)
+		);
+
+		$this->assertStringNotContainsString( '<script>', $html );
+		$this->assertStringContainsString( '&lt;script&gt;', $html );
+	}
+
+	public function test_an_unlabelled_slots_raw_key_is_also_escaped(): void {
+		// The fallback label is the payload's own array key -- visitor
+		// submitted text just like the value. Prove it is escaped too, not
+		// only the value, since the brief calls out "every value and every
+		// label" explicitly.
+		$html = $this->listTable()->column_email(
+			array(
+				'email'         => 'ada@example.com',
+				'connection_id' => 'conn_test',
+				'payload_json'  => (string) wp_json_encode(
+					array( '<script>alert(2)</script>' => 'value' )
+				),
+			)
+		);
+
+		$this->assertStringNotContainsString( '<script>', $html );
+		$this->assertStringContainsString( '&lt;script&gt;', $html );
+	}
+
+	public function test_an_unlabelled_slot_falls_back_to_its_raw_key(): void {
+		// A real connection is on record with a label for a *different*
+		// slot, so this proves "no label for this slot" rather than merely
+		// "no connection at all" -- the latter is already exercised by every
+		// other test in this file, which pass a connection_id that was
+		// never saved.
+		$this->saveConnection( 'conn_test', array( 'custom_string_1' => 'Company' ) );
+
+		$html = $this->listTable()->column_email(
+			array(
+				'email'         => 'ada@example.com',
+				'connection_id' => 'conn_test',
+				'payload_json'  => (string) wp_json_encode( array( 'custom_string_5' => 'Acme' ) ),
+			)
+		);
+
+		$this->assertStringContainsString( 'custom_string_5', $html );
 	}
 }
