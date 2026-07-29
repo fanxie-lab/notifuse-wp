@@ -45,6 +45,8 @@ class Plugin {
 		( new \Notifuse\WP\Rest\ListsController( $connections ) )->register();
 
 		( new \Notifuse\WP\Block\Registrar() )->register();
+
+		( new \Notifuse\WP\Admin\SettingsPage( $connections ) )->register();
 	}
 
 	public function version(): string {
