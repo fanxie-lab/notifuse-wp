@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace Notifuse\WP\Admin;
 
 use Notifuse\WP\Api\Client;
+use Notifuse\WP\Api\ListDefinition;
 use Notifuse\WP\Api\ListRepository;
 use Notifuse\WP\Connections\Connection;
 use Notifuse\WP\Connections\ConnectionRepository;
@@ -15,8 +16,15 @@ use WP_Error;
  */
 class SettingsPage {
 
-	public const MENU_SLUG = 'notifuse-settings';
-	public const ACTION    = 'notifuse_save_connection';
+	public const MENU_SLUG   = 'notifuse-settings';
+	public const ACTION      = 'notifuse_save_connection';
+	public const ACTION_LIST = 'notifuse_add_list';
+
+	/**
+	 * Notifuse's own constraint on list IDs (internal/domain/list.go):
+	 * alphanumeric, 32 characters maximum.
+	 */
+	private const LIST_ID_PATTERN = '/^[A-Za-z0-9]{1,32}$/';
 
 	public function __construct(
 		private ConnectionRepository $connections,
@@ -28,6 +36,7 @@ class SettingsPage {
 	public function register(): void {
 		add_action( 'admin_menu', array( $this, 'addMenu' ) );
 		add_action( 'admin_post_' . self::ACTION, array( $this, 'handleSave' ) );
+		add_action( 'admin_post_' . self::ACTION_LIST, array( $this, 'handleAddList' ) );
 	}
 
 	public function addMenu(): void {
@@ -223,6 +232,89 @@ class SettingsPage {
 		return $this->notice( $result['ok'] ? 'success' : 'error', $result['message'] );
 	}
 
+	public function handleAddList(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You are not allowed to do this.', 'notifuse-wp' ) );
+		}
+
+		check_admin_referer( self::ACTION_LIST );
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified immediately above.
+		$posted = wp_unslash( $_POST );
+
+		$result = $this->addManualList( is_array( $posted ) ? $posted : array() );
+
+		$this->redirectWithNotice( $result['type'], $result['message'] );
+	}
+
+	/**
+	 * Add a list to a connection's cache by hand.
+	 *
+	 * `lists.list` is undocumented and carries no compatibility guarantee
+	 * across self-hosted versions (spec section 3), so discovery failing has
+	 * to be survivable: without this the cache stays empty forever, the
+	 * editor's list dropdown has nothing in it, and the block renders nothing
+	 * at all. Everything downstream already reads lists_cache, so a
+	 * hand-entered list behaves exactly like a discovered one.
+	 *
+	 * @param array<string, mixed> $input Unslashed request data.
+	 * @return array{type: string, message: string}
+	 */
+	public function addManualList( array $input ): array {
+		$connection = $this->connections->find(
+			sanitize_text_field( (string) ( $input['connection_id'] ?? '' ) )
+		);
+
+		if ( null === $connection ) {
+			return $this->notice(
+				'error',
+				__( 'Choose an existing connection to add the list to.', 'notifuse-wp' )
+			);
+		}
+
+		$list_id = sanitize_text_field( (string) ( $input['list_id'] ?? '' ) );
+
+		if ( 1 !== preg_match( self::LIST_ID_PATTERN, $list_id ) ) {
+			return $this->notice(
+				'error',
+				__( 'A list ID must be 1 to 32 alphanumeric characters, copied exactly from Notifuse.', 'notifuse-wp' )
+			);
+		}
+
+		$name = mb_substr( sanitize_text_field( (string) ( $input['name'] ?? '' ) ), 0, 255 );
+
+		$definition = new ListDefinition(
+			id: $list_id,
+			name: '' !== $name ? $name : $list_id,
+			is_public: ! empty( $input['is_public'] ),
+			is_double_optin: ! empty( $input['is_double_optin'] )
+		);
+
+		// Replace rather than append when the ID is already cached, so
+		// re-entering a list corrects its flags instead of shadowing it with a
+		// second entry that findList() would never reach.
+		$lists = array();
+		foreach ( $connection->lists_cache as $row ) {
+			if ( is_array( $row ) && (string) ( $row['id'] ?? '' ) !== $list_id ) {
+				$lists[] = $row;
+			}
+		}
+
+		$lists[] = $definition->toArray();
+
+		$this->connections->save( $connection->withLists( $lists, time() ) );
+
+		return $this->notice(
+			'success',
+			sprintf(
+				/* translators: 1: list ID, 2: connection label. */
+				__( 'Added list %1$s to %2$s. It is now selectable in the signup block.', 'notifuse-wp' ),
+				$list_id,
+				$connection->label
+			)
+		);
+	}
+
 	/**
 	 * @return array{type: string, message: string}
 	 */
@@ -331,7 +423,25 @@ class SettingsPage {
 									<?php echo esc_html( $connection->workspace_id ); ?>
 								</a>
 							</td>
-							<td><?php echo esc_html( (string) count( $connection->lists_cache ) ); ?></td>
+							<td>
+								<?php echo esc_html( (string) count( $connection->lists_cache ) ); ?>
+								<?php if ( array() !== $connection->lists_cache ) : ?>
+									<br />
+									<small><?php
+									// Shown so a manually added list is visibly there, rather
+									// than the admin having to trust a one-off notice.
+									echo esc_html(
+										implode(
+											', ',
+											array_map(
+												static fn( $list ): string => (string) ( is_array( $list ) ? ( $list['id'] ?? '' ) : '' ),
+												$connection->lists_cache
+											)
+										)
+									);
+									?></small>
+								<?php endif; ?>
+							</td>
 							<td>
 								<a href="<?php echo esc_url( $links->apiKeys() ); ?>" target="_blank" rel="noopener">
 									<?php esc_html_e( 'Manage API keys', 'notifuse-wp' ); ?>
@@ -341,6 +451,82 @@ class SettingsPage {
 					<?php endforeach; ?>
 					</tbody>
 				</table>
+			<?php endif; ?>
+
+			<?php if ( array() !== $connections ) : ?>
+				<h2><?php esc_html_e( 'Add a list manually', 'notifuse-wp' ); ?></h2>
+
+				<p class="description">
+					<?php esc_html_e( 'List discovery uses an endpoint that is not part of the documented Notifuse API, so it can be missing on some self-hosted versions. When it is, add your lists here: copy the list ID from Notifuse and set the two flags to match. A hand-entered list works exactly like a discovered one.', 'notifuse-wp' ); ?>
+				</p>
+
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<input type="hidden" name="action" value="<?php echo esc_attr( self::ACTION_LIST ); ?>" />
+					<?php wp_nonce_field( self::ACTION_LIST ); ?>
+
+					<table class="form-table" role="presentation">
+						<tr>
+							<th scope="row"><label for="notifuse-list-connection"><?php esc_html_e( 'Connection', 'notifuse-wp' ); ?></label></th>
+							<td>
+								<select id="notifuse-list-connection" name="connection_id" required>
+									<?php foreach ( $connections as $connection ) : ?>
+										<option value="<?php echo esc_attr( $connection->id ); ?>">
+											<?php echo esc_html( $connection->label ); ?>
+										</option>
+									<?php endforeach; ?>
+								</select>
+							</td>
+						</tr>
+						<tr>
+							<th scope="row"><label for="notifuse-list-id"><?php esc_html_e( 'List ID', 'notifuse-wp' ); ?></label></th>
+							<td>
+								<input
+									type="text"
+									id="notifuse-list-id"
+									name="list_id"
+									class="regular-text"
+									maxlength="32"
+									pattern="[A-Za-z0-9]{1,32}"
+									required
+								/>
+								<p class="description">
+									<?php esc_html_e( 'Up to 32 alphanumeric characters, exactly as it appears in Notifuse. Re-entering an existing ID updates it.', 'notifuse-wp' ); ?>
+								</p>
+							</td>
+						</tr>
+						<tr>
+							<th scope="row"><label for="notifuse-list-name"><?php esc_html_e( 'Name', 'notifuse-wp' ); ?></label></th>
+							<td>
+								<input type="text" id="notifuse-list-name" name="name" class="regular-text" maxlength="255" />
+								<p class="description">
+									<?php esc_html_e( 'Shown when picking a list in the block editor. Defaults to the list ID.', 'notifuse-wp' ); ?>
+								</p>
+							</td>
+						</tr>
+						<tr>
+							<th scope="row"><?php esc_html_e( 'List settings', 'notifuse-wp' ); ?></th>
+							<td>
+								<label>
+									<input type="checkbox" name="is_public" value="1" />
+									<?php esc_html_e( 'Public list', 'notifuse-wp' ); ?>
+								</label>
+								<p class="description">
+									<?php esc_html_e( 'Must match Notifuse. A public list submits through the unauthenticated endpoint, which respects double opt-in; a private list submits with the API key, which does not.', 'notifuse-wp' ); ?>
+								</p>
+								<br />
+								<label>
+									<input type="checkbox" name="is_double_optin" value="1" />
+									<?php esc_html_e( 'Double opt-in', 'notifuse-wp' ); ?>
+								</label>
+								<p class="description">
+									<?php esc_html_e( 'Must match Notifuse. Decides whether a new contact is told to confirm by email or is subscribed straight away.', 'notifuse-wp' ); ?>
+								</p>
+							</td>
+						</tr>
+					</table>
+
+					<?php submit_button( __( 'Add list', 'notifuse-wp' ), 'secondary' ); ?>
+				</form>
 			<?php endif; ?>
 
 			<h2><?php esc_html_e( 'Add or update a connection', 'notifuse-wp' ); ?></h2>

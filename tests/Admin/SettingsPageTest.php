@@ -7,6 +7,9 @@ use Notifuse\WP\Admin\SettingsPage;
 use Notifuse\WP\Connections\Connection;
 use Notifuse\WP\Connections\ConnectionRepository;
 use Notifuse\WP\Connections\Encryption;
+use Notifuse\WP\Storage\SignupTable;
+use Notifuse\WP\Subscribe\OutcomeResolver;
+use Notifuse\WP\Subscribe\SubscribeService;
 use WP_UnitTestCase;
 
 class SettingsPageTest extends WP_UnitTestCase {
@@ -266,6 +269,148 @@ class SettingsPageTest extends WP_UnitTestCase {
 
 		$this->assertSame( 'error', $result['type'] );
 		$this->assertSame( array(), ( new ConnectionRepository( new Encryption() ) )->all() );
+	}
+
+	/**
+	 * @param array<string, mixed> $overrides
+	 * @return array<string, mixed>
+	 */
+	private function listPost( array $overrides = array() ): array {
+		return array_merge(
+			array(
+				'connection_id'   => 'conn_cached',
+				'list_id'         => 'manual1',
+				'name'            => 'Hand entered',
+				'is_public'       => '1',
+				'is_double_optin' => '1',
+			),
+			$overrides
+		);
+	}
+
+	public function test_a_manually_added_list_is_persisted_with_its_flags(): void {
+		$this->seedCachedConnection();
+
+		$result = $this->page->addManualList( $this->listPost( array( 'is_double_optin' => null ) ) );
+
+		$this->assertSame( 'success', $result['type'] );
+
+		$lists = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache;
+
+		$this->assertCount( 2, $lists, 'The manual list is appended, not swapped in for the cache.' );
+
+		$added = end( $lists );
+		$this->assertSame( 'manual1', $added['id'] );
+		$this->assertSame( 'Hand entered', $added['name'] );
+		$this->assertTrue( $added['is_public'] );
+		$this->assertFalse( $added['is_double_optin'] );
+	}
+
+	public function test_a_manually_added_list_is_found_by_the_subscribe_service(): void {
+		$this->seedCachedConnection();
+
+		$this->page->addManualList( $this->listPost() );
+
+		$connections = new ConnectionRepository( new Encryption() );
+		$table       = new SignupTable();
+		$table->install();
+
+		$service = new SubscribeService( $connections, $table, new OutcomeResolver() );
+
+		// This is the whole point of the fallback: nothing downstream needs to
+		// know the list was typed in rather than discovered.
+		$list = $service->findList( $connections->find( 'conn_cached' ), 'manual1' );
+
+		$this->assertNotNull( $list );
+		$this->assertSame( 'manual1', $list->id );
+		$this->assertTrue( $list->is_public );
+		$this->assertTrue( $list->is_double_optin );
+	}
+
+	public function test_a_manual_list_can_be_added_when_discovery_has_never_worked(): void {
+		( new ConnectionRepository( new Encryption() ) )->save(
+			new Connection(
+				id: 'conn_empty',
+				label: 'No discovery',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'k'
+			)
+		);
+
+		$this->page->addManualList( $this->listPost( array( 'connection_id' => 'conn_empty' ) ) );
+
+		$this->assertCount(
+			1,
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_empty' )->lists_cache
+		);
+	}
+
+	public function test_re_adding_the_same_list_id_updates_rather_than_duplicates(): void {
+		$this->seedCachedConnection();
+
+		$this->page->addManualList( $this->listPost( array( 'list_id' => 'news', 'name' => 'Corrected', 'is_public' => null ) ) );
+
+		$lists = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache;
+
+		$this->assertCount( 1, $lists );
+		$this->assertSame( 'Corrected', $lists[0]['name'] );
+		$this->assertFalse( $lists[0]['is_public'] );
+	}
+
+	public function test_an_invalid_list_id_is_rejected(): void {
+		$this->seedCachedConnection();
+
+		foreach ( array( '', 'has spaces', 'has-a-hyphen', 'under_score', str_repeat( 'a', 33 ), '<script>' ) as $bad ) {
+			$result = $this->page->addManualList( $this->listPost( array( 'list_id' => $bad ) ) );
+
+			$this->assertSame( 'error', $result['type'], "'{$bad}' must be rejected as a list ID." );
+		}
+
+		$this->assertCount(
+			1,
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache,
+			'A rejected list ID must leave the cache untouched.'
+		);
+	}
+
+	public function test_adding_a_list_to_an_unknown_connection_is_rejected(): void {
+		$result = $this->page->addManualList( $this->listPost( array( 'connection_id' => 'conn_nope' ) ) );
+
+		$this->assertSame( 'error', $result['type'] );
+	}
+
+	public function test_a_manual_list_without_a_name_falls_back_to_its_id(): void {
+		$this->seedCachedConnection();
+
+		$this->page->addManualList( $this->listPost( array( 'name' => '' ) ) );
+
+		$lists = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache;
+
+		$this->assertSame( 'manual1', end( $lists )['name'] );
+	}
+
+	public function test_the_settings_screen_offers_the_manual_list_control_it_advertises(): void {
+		$this->seedCachedConnection();
+
+		ob_start();
+		$this->page->renderPage();
+		$html = (string) ob_get_clean();
+
+		// Three screens tell the user to enter list IDs manually, so the
+		// control they point at has to actually exist.
+		$this->assertStringContainsString( 'name="action" value="notifuse_add_list"', $html );
+		$this->assertStringContainsString( 'name="list_id"', $html );
+		$this->assertStringContainsString( 'name="is_public"', $html );
+		$this->assertStringContainsString( 'name="is_double_optin"', $html );
+	}
+
+	public function test_the_manual_list_control_is_hidden_until_a_connection_exists(): void {
+		ob_start();
+		$this->page->renderPage();
+		$html = (string) ob_get_clean();
+
+		$this->assertStringNotContainsString( 'notifuse_add_list', $html );
 	}
 
 	public function test_the_api_key_field_is_not_required_and_explains_the_blank_case(): void {
