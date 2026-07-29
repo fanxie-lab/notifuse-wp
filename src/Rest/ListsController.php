@@ -37,8 +37,10 @@ class ListsController {
 				'permission_callback' => static fn(): bool => current_user_can( 'edit_posts' ),
 				'args'                => array(
 					'refresh' => array(
-						'type'    => 'boolean',
-						'default' => false,
+						'type'              => 'boolean',
+						'default'           => false,
+						'sanitize_callback' => 'rest_sanitize_request_arg',
+						'validate_callback' => 'rest_validate_request_arg',
 					),
 				),
 			)

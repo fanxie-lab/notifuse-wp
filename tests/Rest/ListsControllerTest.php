@@ -115,4 +115,93 @@ class ListsControllerTest extends WP_UnitTestCase {
 		$this->assertFalse( $data[0]['supports_discovery'] );
 		$this->assertSame( 'news', $data[0]['lists'][0]['id'] );
 	}
+
+	public function test_refresh_false_in_the_query_string_does_not_trigger_an_outbound_call(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		$calls = 0;
+		add_filter(
+			'pre_http_request',
+			static function () use ( &$calls ) {
+				++$calls;
+				return array(
+					'headers'  => array(),
+					'body'     => '{"lists":[]}',
+					'response' => array( 'code' => 200, 'message' => '' ),
+				);
+			}
+		);
+
+		$request = new WP_REST_Request( 'GET', '/notifuse/v1/connections' );
+		$request->set_query_params( array( 'refresh' => 'false' ) );
+
+		rest_get_server()->dispatch( $request );
+
+		$this->assertSame( 0, $calls, '?refresh=false must not trigger a live Notifuse call.' );
+	}
+
+	public function test_an_editor_cannot_trigger_a_refresh(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+
+		$calls = 0;
+		add_filter(
+			'pre_http_request',
+			static function () use ( &$calls ) {
+				++$calls;
+				return array(
+					'headers'  => array(),
+					'body'     => '{"lists":[]}',
+					'response' => array( 'code' => 200, 'message' => '' ),
+				);
+			}
+		);
+
+		$request = new WP_REST_Request( 'GET', '/notifuse/v1/connections' );
+		$request->set_param( 'refresh', true );
+
+		$response = rest_get_server()->dispatch( $request );
+
+		$this->assertSame( 200, $response->get_status(), 'An editor still gets the cached list.' );
+		$this->assertSame( 0, $calls, 'edit_posts must not be able to make the site call Notifuse.' );
+	}
+
+	public function test_one_connection_failing_to_refresh_does_not_affect_another(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		$repo = new ConnectionRepository( new Encryption() );
+		$repo->save(
+			new Connection(
+				id: 'conn_second',
+				label: 'Second',
+				base_url: 'https://other.example.com',
+				workspace_id: 'ws_2',
+				api_key: 'k2',
+				lists_cache: array(
+					array( 'id' => 'kept', 'name' => 'Kept', 'is_public' => true, 'is_double_optin' => false ),
+				),
+				cached_at: time()
+			)
+		);
+
+		// Every refresh fails; both connections must still return their cached lists.
+		add_filter(
+			'pre_http_request',
+			static fn() => array(
+				'headers'  => array(),
+				'body'     => 'not found',
+				'response' => array( 'code' => 404, 'message' => '' ),
+			)
+		);
+
+		$request = new WP_REST_Request( 'GET', '/notifuse/v1/connections' );
+		$request->set_param( 'refresh', true );
+
+		$data = rest_get_server()->dispatch( $request )->get_data();
+
+		$this->assertCount( 2, $data );
+		foreach ( $data as $connection ) {
+			$this->assertFalse( $connection['supports_discovery'] );
+			$this->assertNotEmpty( $connection['lists'], 'A failed refresh must not clear the cache.' );
+		}
+	}
 }
