@@ -200,18 +200,21 @@ class SubscribeControllerTest extends WP_UnitTestCase {
 		$this->assertArrayHasKey( 'message', $response->get_data() );
 	}
 
-	public function test_the_signed_document_is_not_rewritten_by_sanitisation(): void {
-		$document = '[{"s":"custom_string_1","r":true}]';
+	public function test_the_signed_document_arg_carries_no_sanitize_or_validate_callback(): void {
+		$routes = rest_get_server()->get_routes();
+		$args   = $routes['/notifuse/v1/subscribe'][0]['args'];
 
-		$request = $this->request(
-			array( FieldSignature::FIELDS_INPUT => $document )
-		);
+		// Asserted against the registered schema, not a fixture string run
+		// through sanitize_text_field(): that function is a no-op on a
+		// compact, control-character-free JSON document, so a test built
+		// around one specific document would stay green even if a
+		// sanitize_callback were mistakenly reattached here. Only the
+		// schema itself proves the callback is absent.
+		$this->assertArrayNotHasKey( 'sanitize_callback', $args[ FieldSignature::FIELDS_INPUT ] );
+		$this->assertArrayNotHasKey( 'validate_callback', $args[ FieldSignature::FIELDS_INPUT ] );
 
-		rest_get_server()->dispatch( $request );
-
-		$this->assertSame(
-			$document,
-			$request->get_param( FieldSignature::FIELDS_INPUT )
-		);
+		// notifuse_sig deliberately keeps its sanitizer -- only the
+		// canonical JSON document is exempt.
+		$this->assertArrayHasKey( 'sanitize_callback', $args[ FieldSignature::SIGNATURE_INPUT ] );
 	}
 }
