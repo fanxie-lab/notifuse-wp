@@ -110,11 +110,13 @@ shows bare slot names and everything else works. No fallback UI is warranted
 | `src/Block/edit.js` | New panel; preview loop becomes data-driven |
 | `src/Block/render.php` | Loop custom fields; emit two hidden signature inputs |
 | `src/Block/view.js` | Collect `custom_string_N` generically; pass hidden fields |
+| `src/Subscribe/CustomFields.php` | **New.** Slot vocabulary, allowlist filter, required check |
 | `src/Subscribe/FieldSignature.php` | **New.** HMAC over the field config |
 | `src/Subscribe/SubscribeService.php` | Verify, filter, enforce required, merge into contact, write `payload_json` |
-| `src/Rest/SubscribeController.php` | `custom`, `fields`, `sig` args |
+| `src/Rest/SubscribeController.php` | `custom`, `notifuse_fields`, `notifuse_sig` args |
 | `src/Api/WorkspaceRepository.php` | **New.** Label discovery |
 | `src/Connections/Connection.php` | New cached label map + wither |
+| `src/Connections/ConnectionRepository.php` | Carry the label map through `save()` |
 | `src/Rest/ListsController.php` | Refresh + expose labels |
 | `src/Admin/SettingsPage.php` | Refresh labels alongside lists on connection test |
 | `src/Admin/SignupsListTable.php` | Render captured values |
@@ -178,9 +180,9 @@ The editor preview stops being three hardcoded divs and iterates
 
 `render.php` already defines a `$notifuse_field` closure taking
 name/type/label/placeholder/id/required/autocomplete. Custom fields reuse it
-unchanged with `name="custom_string_N"`, `type="text"`, and no
-`autocomplete` token — the semantics are site-specific and guessing one would
-mis-fill browsers.
+unchanged with `name="custom_string_N"`, `type="text"`, and
+`autocomplete="off"` — what a slot means is site-specific, so any real token
+would have browsers autofilling unrelated saved values into it.
 
 ---
 
@@ -260,9 +262,12 @@ path in `SubscribeService::log()`.
    `{outcome, message}` contract survives:
    - `custom` — object. Sanitizer keeps only keys matching
      `custom_string_[1-5]` and applies `sanitize_text_field`.
-   - `fields`, `sig` — strings.
+   - `notifuse_fields`, `notifuse_sig` — strings, named to match their form
+     inputs the way `Honeypot::FIELD` already does. `notifuse_fields` takes
+     no `sanitize_callback`: it is canonical JSON whose bytes must reach the
+     HMAC verbatim, and it is only ever hashed and decoded, never rendered.
 3. `SubscribeService::subscribe()`:
-   - verifies the signature over `fields`;
+   - verifies the signature over `notifuse_fields`;
    - intersects posted keys with the verified allowlist;
    - trims and drops empty values;
    - caps each surviving value with `mb_substr($v, 0, 255)`;
