@@ -18,7 +18,12 @@ class SettingsPage {
 	public const MENU_SLUG = 'notifuse-settings';
 	public const ACTION    = 'notifuse_save_connection';
 
-	public function __construct( private ConnectionRepository $connections ) {}
+	public function __construct(
+		private ConnectionRepository $connections,
+		private ?Encryption $encryption = null
+	) {
+		$this->encryption = $this->encryption ?? new Encryption();
+	}
 
 	public function register(): void {
 		add_action( 'admin_menu', array( $this, 'addMenu' ) );
@@ -141,8 +146,17 @@ class SettingsPage {
 
 		check_admin_referer( self::ACTION );
 
-		if ( ! ( new Encryption() )->isAvailable() ) {
+		if ( ! $this->encryption->isAvailable() ) {
 			$this->redirectWithNotice( 'error', __( 'Cannot store credentials: this site has no unique security salts. Add AUTH_KEY and SECURE_AUTH_SALT to wp-config.php first.', 'notifuse-wp' ) );
+		}
+
+		$posted_id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+
+		if ( '' !== $posted_id && null === $this->connections->find( $posted_id ) ) {
+			$this->redirectWithNotice(
+				'error',
+				__( 'No connection with that ID exists. Leave the ID blank to create a new connection.', 'notifuse-wp' )
+			);
 		}
 
 		$allow_insecure = ! empty( $_POST['allow_insecure'] );
@@ -158,7 +172,7 @@ class SettingsPage {
 
 		$connection = $this->connections->save(
 			new Connection(
-				id: isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '',
+				id: $posted_id,
 				label: isset( $_POST['label'] ) ? sanitize_text_field( wp_unslash( $_POST['label'] ) ) : '',
 				base_url: $base_url,
 				workspace_id: isset( $_POST['workspace_id'] ) ? sanitize_text_field( wp_unslash( $_POST['workspace_id'] ) ) : '',
@@ -186,19 +200,36 @@ class SettingsPage {
 	}
 
 	private function isPrivateHost( string $host ): bool {
-		if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
+		$host = strtolower( trim( $host ) );
+
+		// IPv6 literals arrive bracketed from wp_parse_url().
+		$candidate = ( str_starts_with( $host, '[' ) && str_ends_with( $host, ']' ) )
+			? substr( $host, 1, -1 )
+			: $host;
+
+		if ( filter_var( $candidate, FILTER_VALIDATE_IP ) ) {
 			return ! filter_var(
-				$host,
+				$candidate,
 				FILTER_VALIDATE_IP,
 				FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE
 			);
 		}
 
+		// A host consisting only of digits and dots, or an 0x-prefixed hex
+		// string, is an alternate-notation IP literal: decimal (2130706433),
+		// hex (0x7f000001) or short form (127.1). filter_var() rejects all of
+		// these, so without this branch they bypass the check entirely. None
+		// of them is ever a real hostname, and denying by default is the
+		// entire purpose of this guard.
+		if ( preg_match( '/^(0x[0-9a-f]+|[0-9]+(\.[0-9]+)*)$/', $candidate ) ) {
+			return true;
+		}
+
 		$local = array( 'localhost', 'host.docker.internal' );
 
-		return in_array( strtolower( $host ), $local, true )
-			|| str_ends_with( strtolower( $host ), '.local' )
-			|| str_ends_with( strtolower( $host ), '.internal' );
+		return in_array( $candidate, $local, true )
+			|| str_ends_with( $candidate, '.local' )
+			|| str_ends_with( $candidate, '.internal' );
 	}
 
 	public function renderPage(): void {
@@ -209,15 +240,16 @@ class SettingsPage {
 
 			<?php
 			if ( isset( $_GET['notifuse_notice'], $_GET['notifuse_notice_message'] ) ) {
+				$notice_type = sanitize_text_field( wp_unslash( $_GET['notifuse_notice'] ) );
 				printf(
 					'<div class="notice notice-%s"><p>%s</p></div>',
-					'success' === $_GET['notifuse_notice'] ? 'success' : 'error',
+					'success' === $notice_type ? 'success' : 'error',
 					esc_html( rawurldecode( sanitize_text_field( wp_unslash( $_GET['notifuse_notice_message'] ) ) ) )
 				);
 			}
 			?>
 
-			<?php if ( ! ( new Encryption() )->isAvailable() ) : ?>
+			<?php if ( ! $this->encryption->isAvailable() ) : ?>
 				<div class="notice notice-error"><p>
 					<?php esc_html_e( 'This site is missing unique security salts (AUTH_KEY and SECURE_AUTH_SALT in wp-config.php), so Notifuse credentials cannot be stored securely. Add unique salts before adding a connection.', 'notifuse-wp' ); ?>
 				</p></div>
@@ -231,6 +263,7 @@ class SettingsPage {
 				<table class="widefat striped">
 					<thead>
 						<tr>
+							<th><?php esc_html_e( 'ID', 'notifuse-wp' ); ?></th>
 							<th><?php esc_html_e( 'Label', 'notifuse-wp' ); ?></th>
 							<th><?php esc_html_e( 'Instance', 'notifuse-wp' ); ?></th>
 							<th><?php esc_html_e( 'Workspace', 'notifuse-wp' ); ?></th>
@@ -242,6 +275,7 @@ class SettingsPage {
 					<?php foreach ( $connections as $connection ) : ?>
 						<?php $links = new Links( $connection ); ?>
 						<tr>
+							<td><code><?php echo esc_html( $connection->id ); ?></code></td>
 							<td><?php echo esc_html( $connection->label ); ?></td>
 							<td><?php echo esc_html( $connection->base_url ); ?></td>
 							<td>

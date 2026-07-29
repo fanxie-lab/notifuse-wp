@@ -73,6 +73,22 @@ class SettingsPageTest extends WP_UnitTestCase {
 		$this->assertWPError( $this->page->validateBaseUrl( '', true ) );
 	}
 
+	public function test_alternate_ip_notations_do_not_bypass_the_private_host_check(): void {
+		foreach ( array( 'https://2130706433', 'https://0x7f000001', 'https://127.1', 'https://[::1]' ) as $url ) {
+			$this->assertWPError( $this->page->validateBaseUrl( $url, false ), "{$url} must not bypass the default-deny." );
+		}
+	}
+
+	public function test_alternate_ip_notations_are_still_allowed_when_opted_in(): void {
+		foreach ( array( 'https://2130706433', 'https://[::1]', 'http://host.docker.internal:3000' ) as $url ) {
+			$this->assertTrue( $this->page->validateBaseUrl( $url, true ), "{$url} must be reachable when explicitly opted in." );
+		}
+	}
+
+	public function test_a_genuinely_public_host_is_still_accepted(): void {
+		$this->assertTrue( $this->page->validateBaseUrl( 'https://mail.example.com', false ) );
+	}
+
 	public function test_a_successful_connection_test_reports_the_list_count(): void {
 		$this->fakeResponse( 200, '{"lists":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}' );
 
@@ -111,5 +127,23 @@ class SettingsPageTest extends WP_UnitTestCase {
 
 		$this->assertFalse( $result['ok'] );
 		$this->assertStringContainsString( 'reach', $result['message'] );
+	}
+
+	public function test_the_settings_screen_warns_when_site_salts_are_unusable(): void {
+		$page = new SettingsPage( new ConnectionRepository( new Encryption() ), new Encryption( '' ) );
+
+		ob_start();
+		$page->renderPage();
+		$html = (string) ob_get_clean();
+
+		$this->assertStringContainsString( 'unique security salts', $html );
+	}
+
+	public function test_the_settings_screen_shows_no_salt_warning_on_a_healthy_site(): void {
+		ob_start();
+		$this->page->renderPage();
+		$html = (string) ob_get_clean();
+
+		$this->assertStringNotContainsString( 'unique security salts', $html );
 	}
 }

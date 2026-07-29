@@ -26,9 +26,9 @@ class Plugin {
 			}
 		);
 
-		$connections = new \Notifuse\WP\Connections\ConnectionRepository(
-			new \Notifuse\WP\Connections\Encryption()
-		);
+		$encryption = new \Notifuse\WP\Connections\Encryption();
+
+		$connections = new \Notifuse\WP\Connections\ConnectionRepository( $encryption );
 
 		$service = new \Notifuse\WP\Subscribe\SubscribeService(
 			$connections,
@@ -46,7 +46,7 @@ class Plugin {
 
 		( new \Notifuse\WP\Block\Registrar() )->register();
 
-		( new \Notifuse\WP\Admin\SettingsPage( $connections ) )->register();
+		( new \Notifuse\WP\Admin\SettingsPage( $connections, $encryption ) )->register();
 
 		$signup_table = new \Notifuse\WP\Storage\SignupTable();
 
