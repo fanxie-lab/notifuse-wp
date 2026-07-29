@@ -40,16 +40,24 @@ export default function Edit( { attributes, setAttributes } ) {
 	const [ connections, setConnections ] = useState( [] );
 	const [ loading, setLoading ] = useState( true );
 	const [ refreshing, setRefreshing ] = useState( false );
+	const [ loadFailed, setLoadFailed ] = useState( false );
+	const [ hasLoaded, setHasLoaded ] = useState( false );
 
 	const load = ( refresh = false ) => {
 		const setBusy = refresh ? setRefreshing : setLoading;
 		setBusy( true );
+		setLoadFailed( false );
 
 		apiFetch( {
 			path: `/notifuse/v1/connections${ refresh ? '?refresh=true' : '' }`,
 		} )
-			.then( ( result ) => setConnections( result ) )
-			.catch( () => setConnections( [] ) )
+			.then( ( result ) => {
+				setConnections( result );
+				setHasLoaded( true );
+			} )
+			// Deliberately do NOT clear `connections` here. Discarding good data
+			// on a transient failure would hide the consent warning below.
+			.catch( () => setLoadFailed( true ) )
 			.finally( () => setBusy( false ) );
 	};
 
@@ -73,7 +81,16 @@ export default function Edit( { attributes, setAttributes } ) {
 				<PanelBody title={ __( 'Notifuse target', 'notifuse-wp' ) }>
 					{ loading && <Spinner /> }
 
-					{ ! loading && connections.length === 0 && (
+					{ loadFailed && (
+						<Notice status="warning" isDismissible={ false }>
+							{ __(
+								'Could not load Notifuse connections. Any settings shown below may be out of date — re-check this block before publishing.',
+								'notifuse-wp'
+							) }
+						</Notice>
+					) }
+
+					{ ! loading && ! loadFailed && hasLoaded && connections.length === 0 && (
 						<Notice status="warning" isDismissible={ false }>
 							{ __(
 								'No Notifuse connections yet. Add one under Settings → Notifuse.',
@@ -119,6 +136,15 @@ export default function Edit( { attributes, setAttributes } ) {
 								<Notice status="warning" isDismissible={ false }>
 									{ __(
 										'No lists found. This Notifuse version may not support list discovery — enter the list ID under Settings → Notifuse.',
+										'notifuse-wp'
+									) }
+								</Notice>
+							) }
+
+							{ connectionId && listId && ! list && ! loading && (
+								<Notice status="warning" isDismissible={ false }>
+									{ __(
+										'The selected list is no longer available from this connection. This form will not render until you choose another list.',
 										'notifuse-wp'
 									) }
 								</Notice>
@@ -275,10 +301,10 @@ export default function Edit( { attributes, setAttributes } ) {
 					</div>
 				</div>
 
-				{ ! connectionId && (
+				{ ( ! connectionId || ! listId ) && (
 					<Notice status="warning" isDismissible={ false }>
 						{ __(
-							'Choose a Notifuse connection and list in the block sidebar.',
+							'Choose a Notifuse connection and list in the block sidebar. Until both are set, this form will not appear on the page.',
 							'notifuse-wp'
 						) }
 					</Notice>
