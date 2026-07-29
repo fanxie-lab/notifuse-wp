@@ -225,11 +225,34 @@ class SubscribeServiceTest extends WP_UnitTestCase {
 		$this->assertSame( 0, $this->table->count() );
 	}
 
-	public function test_an_unknown_list_is_an_error_and_records_nothing(): void {
-		$result = $this->service()->subscribe( $this->input( array( 'list_id' => 'does-not-exist' ) ) );
+	public function test_an_unknown_list_is_an_error_but_still_records_the_lead(): void {
+		$result = $this->service()->subscribe( $this->input( array( 'list_id' => 'gone' ) ) );
 
 		$this->assertSame( OutcomeResolver::OUTCOME_ERROR, $result->outcome );
-		$this->assertSame( 0, $this->table->count() );
+
+		// The visitor is a real lead whatever went wrong with the list, so the
+		// row has to exist -- otherwise a wiped cache loses signups silently.
+		$this->assertSame( 1, $this->table->count() );
+
+		$row = $this->table->find( $result->signup_id );
+		$this->assertSame( 'failed', $row['submit_state'] );
+		$this->assertSame( 'gone', $row['list_id'] );
+		$this->assertSame( 'ada@example.com', $row['email'] );
+		$this->assertStringContainsString( 'gone', (string) $row['last_error'] );
+	}
+
+	public function test_an_unknown_list_does_not_leak_the_reason_to_the_visitor(): void {
+		$result = $this->service()->subscribe( $this->input( array( 'list_id' => 'gone' ) ) );
+
+		$this->assertSame( 'This form points at a list that no longer exists.', $result->error_message );
+	}
+
+	public function test_an_unknown_list_makes_no_upstream_request(): void {
+		$this->fakeResponse( 200, '{"success":true}' );
+
+		$this->service()->subscribe( $this->input( array( 'list_id' => 'gone' ) ) );
+
+		$this->assertSame( array(), $this->requests );
 	}
 
 	public function test_an_invalid_email_is_an_error_and_records_nothing(): void {

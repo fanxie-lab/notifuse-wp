@@ -67,17 +67,7 @@ class SubscribeService {
 			);
 		}
 
-		$list = $this->findList( $connection, (string) ( $input['list_id'] ?? '' ) );
-
-		if ( null === $list ) {
-			return new SubscribeResult(
-				OutcomeResolver::OUTCOME_ERROR,
-				0,
-				__( 'This form points at a list that no longer exists.', 'notifuse-wp' )
-			);
-		}
-
-		$known_status = $this->table->statusFor( $connection->id, $list->id, $email );
+		$list_id = (string) ( $input['list_id'] ?? '' );
 
 		$contact = array( 'email' => $email );
 		foreach ( array( 'first_name', 'last_name' ) as $field ) {
@@ -86,6 +76,48 @@ class SubscribeService {
 				$contact[ $field ] = $value;
 			}
 		}
+
+		$base_row = array(
+			'connection_id'  => $connection->id,
+			'workspace_id'   => $connection->workspace_id,
+			'list_id'        => $list_id,
+			'email'          => $email,
+			'first_name'     => $contact['first_name'] ?? null,
+			'last_name'      => $contact['last_name'] ?? null,
+			'source_post_id' => isset( $input['source_post_id'] ) ? (int) $input['source_post_id'] : null,
+			'block_instance' => $this->nullable( $input['block_instance'] ?? null ),
+		);
+
+		$list = $this->findList( $connection, $list_id );
+
+		if ( null === $list ) {
+			// The list is gone from the cache -- a connection edit that wiped
+			// it, a list deleted upstream, an instance without lists.list. The
+			// visitor is a real lead either way, so the row is written before
+			// giving up: spec section 7 says an outage never loses a lead, and
+			// discarding this one would leave no trace anywhere at all.
+			$signup_id = $this->table->record(
+				$base_row + array(
+					'status'       => null,
+					'submit_state' => 'failed',
+					'last_error'   => sprintf(
+						/* translators: %s: the list ID the block was pointed at. */
+						__( 'List "%s" is not in this connection\'s cached lists. Re-test the connection, or add the list ID manually under Settings → Notifuse.', 'notifuse-wp' ),
+						$list_id
+					),
+				)
+			);
+
+			$this->log( $connection, $list_id, 'notifuse_unknown_list', 'list is not in the connection cache' );
+
+			return new SubscribeResult(
+				OutcomeResolver::OUTCOME_ERROR,
+				$signup_id,
+				__( 'This form points at a list that no longer exists.', 'notifuse-wp' )
+			);
+		}
+
+		$known_status = $this->table->statusFor( $connection->id, $list->id, $email );
 
 		$authenticated = OutcomeResolver::ENDPOINT_AUTHENTICATED === $this->resolver->endpointFor( $list->is_public );
 
@@ -102,17 +134,6 @@ class SubscribeService {
 			$authenticated
 		);
 
-		$base_row = array(
-			'connection_id'  => $connection->id,
-			'workspace_id'   => $connection->workspace_id,
-			'list_id'        => $list->id,
-			'email'          => $email,
-			'first_name'     => $contact['first_name'] ?? null,
-			'last_name'      => $contact['last_name'] ?? null,
-			'source_post_id' => isset( $input['source_post_id'] ) ? (int) $input['source_post_id'] : null,
-			'block_instance' => $this->nullable( $input['block_instance'] ?? null ),
-		);
-
 		if ( is_wp_error( $response ) ) {
 			$signup_id = $this->table->record(
 				$base_row + array(
@@ -125,7 +146,7 @@ class SubscribeService {
 				)
 			);
 
-			$this->log( $connection, $list, $response->get_error_code(), $response->get_error_message() );
+			$this->log( $connection, $list->id, $response->get_error_code(), $response->get_error_message() );
 
 			return new SubscribeResult(
 				OutcomeResolver::OUTCOME_ERROR,
@@ -148,7 +169,7 @@ class SubscribeService {
 		return new SubscribeResult( $outcome, $signup_id );
 	}
 
-	private function log( Connection $connection, ListDefinition $list, string $code, string $message ): void {
+	private function log( Connection $connection, string $list_id, string $code, string $message ): void {
 		if ( ! defined( 'WP_DEBUG' ) || ! WP_DEBUG ) {
 			return;
 		}
@@ -159,7 +180,7 @@ class SubscribeService {
 				'[notifuse-wp] subscribe failed (%s) connection=%s list=%s: %s',
 				$code,
 				$connection->id,
-				$list->id,
+				$list_id,
 				$message
 			)
 		);

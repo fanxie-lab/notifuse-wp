@@ -146,4 +146,134 @@ class SettingsPageTest extends WP_UnitTestCase {
 
 		$this->assertStringNotContainsString( 'unique security salts', $html );
 	}
+
+	/**
+	 * Seeds a connection that already has a working list cache.
+	 */
+	private function seedCachedConnection(): Connection {
+		return ( new ConnectionRepository( new Encryption() ) )->save(
+			new Connection(
+				id: 'conn_cached',
+				label: 'Original label',
+				base_url: 'https://mail.example.com',
+				workspace_id: 'ws_1',
+				api_key: 'stored-key',
+				lists_cache: array(
+					array( 'id' => 'news', 'name' => 'News', 'is_public' => true, 'is_double_optin' => true ),
+				),
+				cached_at: 1234567890
+			)
+		);
+	}
+
+	/**
+	 * @param array<string, mixed> $overrides
+	 * @return array<string, mixed>
+	 */
+	private function editPost( array $overrides = array() ): array {
+		return array_merge(
+			array(
+				'id'           => 'conn_cached',
+				'label'        => 'Renamed',
+				'base_url'     => 'https://mail.example.com',
+				'workspace_id' => 'ws_1',
+				'api_key'      => '',
+			),
+			$overrides
+		);
+	}
+
+	public function test_editing_a_connection_keeps_the_list_cache_when_the_test_fails(): void {
+		$this->seedCachedConnection();
+		$this->fakeResponse( 401, '{"error":"bad token"}' );
+
+		$this->page->saveConnection( $this->editPost() );
+
+		$saved = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' );
+
+		$this->assertCount( 1, $saved->lists_cache, 'A failed connection test must not empty the cache.' );
+		$this->assertSame( 'news', $saved->lists_cache[0]['id'] );
+		$this->assertSame( 1234567890, $saved->cached_at );
+	}
+
+	public function test_editing_a_connection_keeps_the_list_cache_when_discovery_is_unsupported(): void {
+		$this->seedCachedConnection();
+		// 404 reports ok => true, which is exactly why the old code's
+		// "restore the cache if the test succeeds" was not a safety net.
+		$this->fakeResponse( 404, 'not found' );
+
+		$this->page->saveConnection( $this->editPost() );
+
+		$this->assertCount(
+			1,
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache
+		);
+	}
+
+	public function test_a_blank_api_key_field_keeps_the_stored_key(): void {
+		$this->seedCachedConnection();
+		$this->fakeResponse( 401, '{"error":"bad token"}' );
+
+		$this->page->saveConnection( $this->editPost() );
+
+		$saved = ( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' );
+
+		$this->assertSame( 'stored-key', $saved->api_key );
+		$this->assertSame( 'Renamed', $saved->label );
+	}
+
+	public function test_a_supplied_api_key_still_replaces_the_stored_one(): void {
+		$this->seedCachedConnection();
+		$this->fakeResponse( 200, '{"lists":[]}' );
+
+		$this->page->saveConnection( $this->editPost( array( 'api_key' => 'new-key' ) ) );
+
+		$this->assertSame(
+			'new-key',
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->api_key
+		);
+	}
+
+	public function test_a_successful_test_still_refreshes_the_cache(): void {
+		$this->seedCachedConnection();
+		$this->fakeResponse( 200, '{"lists":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}' );
+
+		$this->page->saveConnection( $this->editPost() );
+
+		$this->assertCount(
+			2,
+			( new ConnectionRepository( new Encryption() ) )->find( 'conn_cached' )->lists_cache
+		);
+	}
+
+	public function test_a_new_connection_without_an_api_key_is_rejected(): void {
+		$result = $this->page->saveConnection(
+			array(
+				'label'        => 'New',
+				'base_url'     => 'https://mail.example.com',
+				'workspace_id' => 'ws_1',
+				'api_key'      => '',
+			)
+		);
+
+		$this->assertSame( 'error', $result['type'] );
+		$this->assertStringContainsString( 'API key', $result['message'] );
+		$this->assertSame( array(), ( new ConnectionRepository( new Encryption() ) )->all() );
+	}
+
+	public function test_an_unknown_connection_id_is_rejected(): void {
+		$result = $this->page->saveConnection( $this->editPost( array( 'id' => 'conn_nope' ) ) );
+
+		$this->assertSame( 'error', $result['type'] );
+		$this->assertSame( array(), ( new ConnectionRepository( new Encryption() ) )->all() );
+	}
+
+	public function test_the_api_key_field_is_not_required_and_explains_the_blank_case(): void {
+		ob_start();
+		$this->page->renderPage();
+		$html = (string) ob_get_clean();
+
+		$this->assertStringNotContainsString( 'name="api_key" class="regular-text" required', $html );
+		$this->assertStringContainsString( 'leave this blank to keep the stored key', $html );
+	}
 }

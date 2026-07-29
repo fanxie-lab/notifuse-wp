@@ -146,43 +146,91 @@ class SettingsPage {
 
 		check_admin_referer( self::ACTION );
 
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified immediately above.
+		$posted = wp_unslash( $_POST );
+
+		$result = $this->saveConnection( is_array( $posted ) ? $posted : array() );
+
+		$this->redirectWithNotice( $result['type'], $result['message'] );
+	}
+
+	/**
+	 * Create or update a connection from already-unslashed request data.
+	 *
+	 * Split out of handleSave() so the preservation rules below can be
+	 * exercised directly: handleSave() ends in a redirect and an exit(), which
+	 * makes the interesting half of this screen untestable in-process.
+	 *
+	 * @param array<string, mixed> $input Unslashed request data.
+	 * @return array{type: string, message: string}
+	 */
+	public function saveConnection( array $input ): array {
 		if ( ! $this->encryption->isAvailable() ) {
-			$this->redirectWithNotice( 'error', __( 'Cannot store credentials: this site has no unique security salts. Add AUTH_KEY and SECURE_AUTH_SALT to wp-config.php first.', 'notifuse-wp' ) );
+			return $this->notice( 'error', __( 'Cannot store credentials: this site has no unique security salts. Add AUTH_KEY and SECURE_AUTH_SALT to wp-config.php first.', 'notifuse-wp' ) );
 		}
 
-		$posted_id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+		$posted_id = sanitize_text_field( (string) ( $input['id'] ?? '' ) );
+		$existing  = '' !== $posted_id ? $this->connections->find( $posted_id ) : null;
 
-		if ( '' !== $posted_id && null === $this->connections->find( $posted_id ) ) {
-			$this->redirectWithNotice(
+		if ( '' !== $posted_id && null === $existing ) {
+			return $this->notice(
 				'error',
 				__( 'No connection with that ID exists. Leave the ID blank to create a new connection.', 'notifuse-wp' )
 			);
 		}
 
-		$allow_insecure = ! empty( $_POST['allow_insecure'] );
-		$base_url       = isset( $_POST['base_url'] )
-			? esc_url_raw( wp_unslash( $_POST['base_url'] ) )
-			: '';
+		$allow_insecure = ! empty( $input['allow_insecure'] );
+		$base_url       = esc_url_raw( (string) ( $input['base_url'] ?? '' ) );
 
 		$valid = $this->validateBaseUrl( $base_url, $allow_insecure );
 
 		if ( is_wp_error( $valid ) ) {
-			$this->redirectWithNotice( 'error', $valid->get_error_message() );
+			return $this->notice( 'error', $valid->get_error_message() );
+		}
+
+		// A blank key field means "keep the stored one". The field is not
+		// re-populated on edit (it is a secret), so treating blank as "erase"
+		// would let a label correction silently destroy a working credential.
+		$posted_key = sanitize_text_field( (string) ( $input['api_key'] ?? '' ) );
+		$api_key    = ( '' === $posted_key && null !== $existing ) ? $existing->api_key : $posted_key;
+
+		if ( '' === $api_key ) {
+			return $this->notice(
+				'error',
+				__( 'An API key is required to create a connection.', 'notifuse-wp' )
+			);
 		}
 
 		$connection = $this->connections->save(
 			new Connection(
 				id: $posted_id,
-				label: isset( $_POST['label'] ) ? sanitize_text_field( wp_unslash( $_POST['label'] ) ) : '',
+				label: sanitize_text_field( (string) ( $input['label'] ?? '' ) ),
 				base_url: $base_url,
-				workspace_id: isset( $_POST['workspace_id'] ) ? sanitize_text_field( wp_unslash( $_POST['workspace_id'] ) ) : '',
-				api_key: isset( $_POST['api_key'] ) ? sanitize_text_field( wp_unslash( $_POST['api_key'] ) ) : ''
+				workspace_id: sanitize_text_field( (string) ( $input['workspace_id'] ?? '' ) ),
+				api_key: $api_key,
+				// Preserve discovery state. save() replaces the whole row, so
+				// building a bare Connection here would empty lists_cache and
+				// only refill it if the test below happened to succeed --
+				// meaning one mistyped key, one brief outage, or one instance
+				// without lists.list takes every live form on the site offline.
+				lists_cache: null !== $existing ? $existing->lists_cache : array(),
+				cached_at: null !== $existing ? $existing->cached_at : 0
 			)
 		);
 
 		$result = $this->testConnection( $connection );
 
-		$this->redirectWithNotice( $result['ok'] ? 'success' : 'error', $result['message'] );
+		return $this->notice( $result['ok'] ? 'success' : 'error', $result['message'] );
+	}
+
+	/**
+	 * @return array{type: string, message: string}
+	 */
+	private function notice( string $type, string $message ): array {
+		return array(
+			'type'    => $type,
+			'message' => $message,
+		);
 	}
 
 	private function redirectWithNotice( string $type, string $message ): void {
@@ -327,9 +375,11 @@ class SettingsPage {
 					<tr>
 						<th scope="row"><label for="notifuse-key"><?php esc_html_e( 'API key', 'notifuse-wp' ); ?></label></th>
 						<td>
-							<input type="password" id="notifuse-key" name="api_key" class="regular-text" required autocomplete="off" />
+							<input type="password" id="notifuse-key" name="api_key" class="regular-text" autocomplete="off" />
 							<p class="description">
 								<?php esc_html_e( 'API keys grant full access to their workspace and are stored encrypted. Create one in your Notifuse console under Settings → Team.', 'notifuse-wp' ); ?>
+								<br />
+								<?php esc_html_e( 'When updating an existing connection, leave this blank to keep the stored key.', 'notifuse-wp' ); ?>
 							</p>
 						</td>
 					</tr>
