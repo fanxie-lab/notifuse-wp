@@ -39,6 +39,13 @@ function notifuse_plugin(): \Notifuse\WP\Plugin {
 	return $instance;
 }
 
+register_activation_hook(
+	__FILE__,
+	static function (): void {
+		( new \Notifuse\WP\Storage\SignupTable() )->install();
+	}
+);
+
 add_action(
 	'plugins_loaded',
 	static function (): void {

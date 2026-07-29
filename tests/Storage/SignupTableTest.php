@@ -1,0 +1,199 @@
+<?php
+declare( strict_types=1 );
+
+namespace Notifuse\WP\Tests\Storage;
+
+use Notifuse\WP\Storage\SignupTable;
+use WP_UnitTestCase;
+
+class SignupTableTest extends WP_UnitTestCase {
+
+	private SignupTable $table;
+
+	public function set_up(): void {
+		parent::set_up();
+		$this->table = new SignupTable();
+		$this->table->install();
+
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
+		$wpdb->query( 'TRUNCATE TABLE ' . $this->table->tableName() );
+	}
+
+	/**
+	 * @param array<string, mixed> $overrides
+	 * @return array<string, mixed>
+	 */
+	private function row( array $overrides = array() ): array {
+		return array_merge(
+			array(
+				'connection_id'  => 'conn_a',
+				'workspace_id'   => 'ws_1',
+				'list_id'        => 'news',
+				'email'          => 'person@example.com',
+				'first_name'     => 'Ada',
+				'last_name'      => 'Lovelace',
+				'status'         => 'pending',
+				'submit_state'   => 'ok',
+				'source_post_id' => 12,
+			),
+			$overrides
+		);
+	}
+
+	public function test_install_creates_the_table(): void {
+		global $wpdb;
+		$name = $this->table->tableName();
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
+		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $name ) );
+
+		$this->assertSame( $name, $found );
+	}
+
+	public function test_install_is_idempotent(): void {
+		$this->table->install();
+		$this->table->install();
+
+		$this->assertSame( 0, $this->table->count() );
+	}
+
+	public function test_record_returns_an_id_and_stores_the_row(): void {
+		$id = $this->table->record( $this->row() );
+
+		$this->assertGreaterThan( 0, $id );
+
+		$stored = $this->table->find( $id );
+		$this->assertSame( 'person@example.com', $stored['email'] );
+		$this->assertSame( 'Ada', $stored['first_name'] );
+		$this->assertSame( 'pending', $stored['status'] );
+		$this->assertSame( 'ok', $stored['submit_state'] );
+		$this->assertSame( 12, (int) $stored['source_post_id'] );
+	}
+
+	public function test_email_hash_is_stored_and_case_insensitive(): void {
+		$id = $this->table->record( $this->row( array( 'email' => 'Person@Example.COM ' ) ) );
+
+		$this->assertSame(
+			SignupTable::hashEmail( 'person@example.com' ),
+			$this->table->find( $id )['email_hash']
+		);
+	}
+
+	public function test_recording_the_same_email_twice_updates_instead_of_duplicating(): void {
+		$first  = $this->table->record( $this->row() );
+		$second = $this->table->record( $this->row( array( 'status' => 'active' ) ) );
+
+		$this->assertSame( $first, $second );
+		$this->assertSame( 1, $this->table->count() );
+		$this->assertSame( 'active', $this->table->find( $first )['status'] );
+	}
+
+	public function test_the_same_email_on_a_different_list_is_a_separate_row(): void {
+		$this->table->record( $this->row() );
+		$this->table->record( $this->row( array( 'list_id' => 'other' ) ) );
+
+		$this->assertSame( 2, $this->table->count() );
+	}
+
+	public function test_exists_is_true_only_for_a_recorded_pairing(): void {
+		$this->table->record( $this->row() );
+
+		$this->assertTrue( $this->table->exists( 'conn_a', 'news', 'PERSON@example.com' ) );
+		$this->assertFalse( $this->table->exists( 'conn_a', 'other', 'person@example.com' ) );
+		$this->assertFalse( $this->table->exists( 'conn_b', 'news', 'person@example.com' ) );
+		$this->assertFalse( $this->table->exists( 'conn_a', 'news', 'nobody@example.com' ) );
+	}
+
+	public function test_failed_submissions_are_still_recorded(): void {
+		$id = $this->table->record(
+			$this->row(
+				array(
+					'status'       => null,
+					'submit_state' => 'failed',
+					'last_error'   => 'Could not reach the Notifuse server',
+				)
+			)
+		);
+
+		$stored = $this->table->find( $id );
+		$this->assertSame( 'failed', $stored['submit_state'] );
+		$this->assertNull( $stored['status'] );
+		$this->assertStringContainsString( 'Could not reach', $stored['last_error'] );
+	}
+
+	public function test_query_filters_by_status(): void {
+		$this->table->record( $this->row( array( 'email' => 'a@example.com', 'status' => 'active' ) ) );
+		$this->table->record( $this->row( array( 'email' => 'b@example.com', 'status' => 'pending' ) ) );
+
+		$results = $this->table->query( array( 'status' => 'active' ) );
+
+		$this->assertCount( 1, $results );
+		$this->assertSame( 'a@example.com', $results[0]['email'] );
+	}
+
+	public function test_query_filters_by_list_and_connection(): void {
+		$this->table->record( $this->row( array( 'email' => 'a@example.com' ) ) );
+		$this->table->record( $this->row( array( 'email' => 'b@example.com', 'list_id' => 'other' ) ) );
+
+		$this->assertCount( 1, $this->table->query( array( 'list_id' => 'other' ) ) );
+		$this->assertCount( 2, $this->table->query( array( 'connection_id' => 'conn_a' ) ) );
+		$this->assertCount( 0, $this->table->query( array( 'connection_id' => 'conn_zzz' ) ) );
+	}
+
+	public function test_search_matches_a_partial_email(): void {
+		$this->table->record( $this->row( array( 'email' => 'ada@example.com' ) ) );
+		$this->table->record( $this->row( array( 'email' => 'grace@other.test' ) ) );
+
+		$results = $this->table->query( array( 'search' => 'other.test' ) );
+
+		$this->assertCount( 1, $results );
+		$this->assertSame( 'grace@other.test', $results[0]['email'] );
+	}
+
+	public function test_search_escapes_wildcards_rather_than_matching_everything(): void {
+		$this->table->record( $this->row( array( 'email' => 'ada@example.com' ) ) );
+
+		$this->assertCount( 0, $this->table->query( array( 'search' => '%' ) ) );
+	}
+
+	public function test_pagination_returns_distinct_pages(): void {
+		foreach ( range( 1, 5 ) as $n ) {
+			$this->table->record( $this->row( array( 'email' => "user{$n}@example.com" ) ) );
+		}
+
+		$page_one = $this->table->query( array( 'per_page' => 2, 'page' => 1, 'orderby' => 'id', 'order' => 'ASC' ) );
+		$page_two = $this->table->query( array( 'per_page' => 2, 'page' => 2, 'orderby' => 'id', 'order' => 'ASC' ) );
+
+		$this->assertCount( 2, $page_one );
+		$this->assertCount( 2, $page_two );
+		$this->assertNotSame( $page_one[0]['id'], $page_two[0]['id'] );
+		$this->assertSame( 5, $this->table->count() );
+	}
+
+	public function test_an_invalid_orderby_falls_back_to_a_safe_column(): void {
+		$this->table->record( $this->row() );
+
+		$results = $this->table->query( array( 'orderby' => 'id; DROP TABLE wp_posts' ) );
+
+		$this->assertCount( 1, $results );
+	}
+
+	public function test_update_status_changes_the_row(): void {
+		$id = $this->table->record( $this->row() );
+
+		$this->assertTrue( $this->table->updateStatus( $id, 'unsubscribed' ) );
+		$this->assertSame( 'unsubscribed', $this->table->find( $id )['status'] );
+	}
+
+	public function test_delete_removes_the_row(): void {
+		$id = $this->table->record( $this->row() );
+
+		$this->assertTrue( $this->table->delete( $id ) );
+		$this->assertNull( $this->table->find( $id ) );
+	}
+
+	public function test_find_returns_null_for_a_missing_id(): void {
+		$this->assertNull( $this->table->find( 999999 ) );
+	}
+}

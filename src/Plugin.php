@@ -18,7 +18,13 @@ class Plugin {
 			return;
 		}
 		$this->booted = true;
-		// Components are registered here by later tasks.
+
+		add_action(
+			'admin_init',
+			static function (): void {
+				( new \Notifuse\WP\Storage\SignupTable() )->maybeUpgrade();
+			}
+		);
 	}
 
 	public function version(): string {
