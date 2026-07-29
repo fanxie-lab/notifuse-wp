@@ -157,6 +157,12 @@ class SignupTable {
 		$result = $wpdb->query( $wpdb->prepare( $sql, $params ) );
 
 		if ( false === $result ) {
+			// This is the last diagnostic there is. Callers only see 0, and a
+			// row that fails to write here is a lead that exists nowhere at
+			// all -- no dashboard entry, no last_error, nothing. Returning a
+			// bare 0 and discarding $wpdb->last_error makes that unfindable.
+			$this->logFailure( (string) $row['connection_id'], (string) $row['list_id'], (string) $wpdb->last_error );
+
 			return 0;
 		}
 
@@ -353,6 +359,45 @@ class SignupTable {
 		return array(
 			array() === $clauses ? '' : 'WHERE ' . implode( ' AND ', $clauses ),
 			$params,
+		);
+	}
+
+	/**
+	 * Report a failed insert.
+	 *
+	 * The email is deliberately never included: this table exists precisely
+	 * because that address is personal data, and error logs are routinely
+	 * world-readable on shared hosting. The connection and list are enough to
+	 * find the cause.
+	 */
+	private function logFailure( string $connection_id, string $list_id, string $error ): void {
+		/**
+		 * Fires when a signup row could not be written to the local table.
+		 *
+		 * This is the lead-loss path, and it is quiet by design everywhere
+		 * else: callers only ever see 0, and a row that fails here exists
+		 * nowhere at all — no dashboard entry, no last_error. The error_log
+		 * below only speaks when WP_DEBUG is on, so a production site that
+		 * wants to be told about lost leads should hook this instead.
+		 *
+		 * @param string $error         Database error, if the driver reported one.
+		 * @param string $connection_id Connection the signup belonged to.
+		 * @param string $list_id       List the signup was for.
+		 */
+		do_action( 'notifuse_signup_write_failed', $error, $connection_id, $list_id );
+
+		if ( ! defined( 'WP_DEBUG' ) || ! WP_DEBUG ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+		error_log(
+			sprintf(
+				'[notifuse-wp] could not write signup row connection=%s list=%s: %s',
+				$connection_id,
+				$list_id,
+				'' !== $error ? $error : 'unknown database error'
+			)
 		);
 	}
 

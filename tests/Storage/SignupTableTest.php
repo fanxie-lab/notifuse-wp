@@ -235,4 +235,101 @@ class SignupTableTest extends WP_UnitTestCase {
 	public function test_find_returns_null_for_a_missing_id(): void {
 		$this->assertNull( $this->table->find( 999999 ) );
 	}
+
+	/**
+	 * Force record() down its failure branch by pointing it at a table that
+	 * does not exist, and return what it reported.
+	 *
+	 * Changing the prefix rather than dropping the table keeps this fully
+	 * reversible: DROP is DDL, which would implicitly commit the harness
+	 * transaction and leak into every test after this one.
+	 *
+	 * @return array{result: int, reports: array<int, array<int, string>>, log: string}
+	 */
+	private function captureFailedInsert(): array {
+		global $wpdb;
+
+		$reports = array();
+
+		add_action(
+			'notifuse_signup_write_failed',
+			static function ( $error, $connection_id, $list_id ) use ( &$reports ): void {
+				$reports[] = array( (string) $error, (string) $connection_id, (string) $list_id );
+			},
+			10,
+			3
+		);
+
+		$log  = (string) tempnam( sys_get_temp_dir(), 'notifuse-log-' );
+		$sink = ini_set( 'error_log', $log );
+
+		$prefix     = $wpdb->prefix;
+		$suppressed = $wpdb->suppress_errors( true );
+
+		$wpdb->prefix = 'notifuse_no_such_prefix_';
+
+		try {
+			$result = $this->table->record( $this->row() );
+		} finally {
+			$wpdb->prefix = $prefix;
+			$wpdb->suppress_errors( $suppressed );
+
+			if ( false !== $sink ) {
+				ini_set( 'error_log', $sink );
+			}
+		}
+
+		$contents = (string) file_get_contents( $log );
+		unlink( $log );
+
+		return array(
+			'result'  => $result,
+			'reports' => $reports,
+			'log'     => $contents,
+		);
+	}
+
+	public function test_a_failed_insert_is_reported_rather_than_swallowed(): void {
+		$captured = $this->captureFailedInsert();
+
+		// Callers only ever see 0, so without this the one event that proves a
+		// lead was lost leaves no trace anywhere at all.
+		$this->assertSame( 0, $captured['result'] );
+		$this->assertCount( 1, $captured['reports'] );
+	}
+
+	public function test_the_failure_report_carries_the_database_error(): void {
+		$report = $this->captureFailedInsert()['reports'][0];
+
+		// $wpdb->last_error is the only diagnostic there is; discarding it was
+		// the whole complaint.
+		$this->assertStringContainsString( 'notifuse_no_such_prefix_', $report[0] );
+		$this->assertSame( 'conn_a', $report[1] );
+		$this->assertSame( 'news', $report[2] );
+	}
+
+	public function test_the_failure_report_does_not_contain_the_email_address(): void {
+		$captured = $this->captureFailedInsert();
+
+		// Failure reports reach error logs, which are routinely world-readable
+		// on shared hosting; the address is the personal data this whole table
+		// is careful about.
+		$this->assertStringNotContainsString( 'person@example.com', wp_json_encode( $captured['reports'] ) );
+		$this->assertStringNotContainsString( 'person@example.com', $captured['log'] );
+	}
+
+	public function test_the_error_log_stays_quiet_while_wp_debug_is_off(): void {
+		// The tests environment runs with WP_DEBUG false, which is exactly the
+		// production default this gate exists for.
+		$this->assertFalse( WP_DEBUG, 'This test describes the WP_DEBUG-off case.' );
+
+		$this->assertStringNotContainsString( '[notifuse-wp]', $this->captureFailedInsert()['log'] );
+	}
+
+	public function test_a_failed_insert_leaves_the_real_table_untouched(): void {
+		$this->captureFailedInsert();
+
+		$this->assertSame( 0, $this->table->count() );
+		$this->assertSame( 1, $this->table->record( $this->row() ), 'The prefix must be restored afterwards.' );
+	}
 }

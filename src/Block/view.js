@@ -85,6 +85,28 @@ function handleSubmit( block, form, event ) {
 		} );
 }
 
+/**
+ * Stamp dwell-time client-side, at page load only.
+ *
+ * render.php's server value freezes under full-page caching, which would
+ * silently disable the time-trap; the browser's clock reflects when THIS
+ * visitor actually loaded the page.
+ *
+ * Only ever called from init(), i.e. when the form was already on screen.
+ * Stamping a form at submit time would set elapsed dwell to zero, and
+ * Honeypot::MIN_SECONDS rejects anything under two seconds — it would flag
+ * every one of these submissions as a bot.
+ *
+ * @param {HTMLFormElement} form Signup form.
+ */
+function stamp( form ) {
+	const field = form.querySelector( 'input[name="notifuse_ts"]' );
+
+	if ( field ) {
+		field.value = String( Math.floor( Date.now() / 1000 ) );
+	}
+}
+
 function init() {
 	document.querySelectorAll( SELECTOR ).forEach( ( block ) => {
 		const form = block.querySelector( '.wp-block-notifuse-signup__form' );
@@ -98,15 +120,54 @@ function init() {
 			handleSubmit( block, form, event )
 		);
 
-		// Stamp dwell-time client-side. render.php's server value freezes under
-		// full-page caching, which would silently disable the time-trap; the
-		// browser's clock reflects when THIS visitor actually loaded the page.
-		const stamp = form.querySelector( 'input[name="notifuse_ts"]' );
-		if ( stamp ) {
-			stamp.value = String( Math.floor( Date.now() / 1000 ) );
-		}
+		stamp( form );
 	} );
 }
+
+/**
+ * Catch submits from blocks that were not in the DOM at bind time.
+ *
+ * An unbound form has method="post" and no action, so submitting it does a
+ * native full-page POST to the current URL: the page reloads, the block
+ * re-renders empty, and the visitor sees the form again as though nothing
+ * happened. The signup is gone with no error and no local row. Any
+ * AJAX-inserted block -- popup builder, infinite scroll, load-more -- hits
+ * this, so the last line of defence is delegated at the document.
+ *
+ * @param {Event} event Submit event.
+ */
+function handleDelegatedSubmit( event ) {
+	const form = event.target;
+
+	if (
+		! ( form instanceof HTMLFormElement ) ||
+		! form.classList.contains( 'wp-block-notifuse-signup__form' ) ||
+		form.dataset.notifuseBound
+	) {
+		return;
+	}
+
+	const block = form.closest( SELECTOR );
+
+	if ( ! block ) {
+		return;
+	}
+
+	// Claim it, so init() running later never binds a second handler.
+	form.dataset.notifuseBound = '1';
+
+	// notifuse_ts is deliberately left as rendered. Bind time and submit time
+	// are the same instant on this path, so re-stamping here would report zero
+	// seconds of dwell and the time-trap would reject every AJAX-inserted
+	// form as a bot. The server value is correct anyway: a block rendered on
+	// demand carries its insert time, and a cached one carries a time safely
+	// in the past.
+	handleSubmit( block, form, event );
+}
+
+// Capture phase: a stopPropagation() from unrelated theme JS higher up the
+// tree must not be able to turn this into a silent full-page POST.
+document.addEventListener( 'submit', handleDelegatedSubmit, true );
 
 if ( document.readyState === 'loading' ) {
 	document.addEventListener( 'DOMContentLoaded', init );
