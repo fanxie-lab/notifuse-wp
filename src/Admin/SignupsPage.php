@@ -115,6 +115,10 @@ class SignupsPage {
 		}
 
 		$list_table = new SignupsListTable( $this->table, $this->connections );
+
+		// Before prepare_items(), so deleted rows do not come back in the list.
+		$deleted = $list_table->process_bulk_action();
+
 		$list_table->prepare_items();
 		?>
 		<div class="wrap">
@@ -123,6 +127,25 @@ class SignupsPage {
 			<p class="description">
 				<?php esc_html_e( 'Signups captured by this site. Deleting a row here removes only the WordPress record — it never deletes the contact in Notifuse.', 'notifuse-wp' ); ?>
 			</p>
+
+			<?php if ( $deleted > 0 ) : ?>
+				<div class="notice notice-success"><p>
+					<?php
+					printf(
+						esc_html(
+							/* translators: %d: number of local records deleted. */
+							_n(
+								'Deleted %d local record. The contact in Notifuse is untouched.',
+								'Deleted %d local records. The contacts in Notifuse are untouched.',
+								$deleted,
+								'notifuse-wp'
+							)
+						),
+						(int) $deleted
+					);
+					?>
+				</p></div>
+			<?php endif; ?>
 
 			<?php if ( isset( $_GET['notifuse_notice'] ) ) : ?>
 				<div class="notice notice-info"><p>

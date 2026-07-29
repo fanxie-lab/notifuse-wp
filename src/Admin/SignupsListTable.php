@@ -34,6 +34,7 @@ class SignupsListTable extends WP_List_Table {
 	 */
 	public function get_columns(): array {
 		return array(
+			'cb'           => '<input type="checkbox" />',
 			'email'        => __( 'Email', 'notifuse-wp' ),
 			'name'         => __( 'Name', 'notifuse-wp' ),
 			'list_id'      => __( 'List', 'notifuse-wp' ),
@@ -42,6 +43,65 @@ class SignupsListTable extends WP_List_Table {
 			'source'       => __( 'Source', 'notifuse-wp' ),
 			'created_at'   => __( 'Submitted', 'notifuse-wp' ),
 		);
+	}
+
+	public const BULK_DELETE = 'delete';
+	public const NONCE       = 'bulk-signups';
+
+	/**
+	 * @return array<string, string>
+	 */
+	protected function get_bulk_actions(): array {
+		return array(
+			self::BULK_DELETE => __( 'Delete local record', 'notifuse-wp' ),
+		);
+	}
+
+	/**
+	 * Per-row checkbox.
+	 *
+	 * @param array<string, mixed> $item
+	 */
+	public function column_cb( $item ): string {
+		return sprintf(
+			'<input type="checkbox" name="signup[]" value="%1$d" /><span class="screen-reader-text">%2$s</span>',
+			(int) $item['id'],
+			/* translators: %s: email address. */
+			esc_html( sprintf( __( 'Select %s', 'notifuse-wp' ), (string) $item['email'] ) )
+		);
+	}
+
+	/**
+	 * Delete the selected local rows.
+	 *
+	 * Deliberately local-only: the Notifuse contact is never touched, which
+	 * is what the copy on this screen promises. Returns the number deleted so
+	 * the caller can say so.
+	 */
+	public function process_bulk_action(): int {
+		if ( self::BULK_DELETE !== $this->current_action() ) {
+			return 0;
+		}
+
+		if ( ! current_user_can( SignupsPage::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You are not allowed to do this.', 'notifuse-wp' ) );
+		}
+
+		check_admin_referer( self::NONCE );
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- verified immediately above.
+		$ids = isset( $_REQUEST['signup'] ) ? (array) wp_unslash( $_REQUEST['signup'] ) : array();
+
+		$deleted = 0;
+		foreach ( $ids as $id ) {
+			$id = (int) $id;
+
+			if ( $id > 0 && $this->table->delete( $id ) ) {
+				++$deleted;
+			}
+		}
+
+		return $deleted;
 	}
 
 	/**
@@ -78,7 +138,10 @@ class SignupsListTable extends WP_List_Table {
 			)
 		);
 
-		$this->_column_headers = array( $this->get_columns(), array(), $this->get_sortable_columns() );
+		// The fourth element names the primary column. Without it WP_List_Table
+		// falls back to the first column in get_columns(), which is now the
+		// checkbox -- a nonsense row handle on narrow screens.
+		$this->_column_headers = array( $this->get_columns(), array(), $this->get_sortable_columns(), 'email' );
 	}
 
 	/**
