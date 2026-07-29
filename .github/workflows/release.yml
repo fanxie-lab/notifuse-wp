@@ -1,0 +1,140 @@
+name: Release
+
+# Tag-driven. Pushing v0.2.0 builds the plugin and publishes a GitHub release
+# with the installable zip attached.
+#
+# The zip has to be built rather than archived from git: neither build/ nor
+# vendor/ is tracked, and the plugin requires vendor/autoload.php at runtime.
+# `git archive` or the automatic "Source code" asset would produce a plugin
+# that fatals on activation.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version from the tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      # The header Version is what WordPress reads to decide whether an update
+      # is available, so a zip labelled differently from its tag is worse than
+      # a failed build -- it installs and then lies about what it is.
+      - name: Check the tag matches every declared version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          header=$(grep -oP '^\s*\*\s*Version:\s*\K\S+' notifuse-wp.php)
+          constant=$(grep -oP "NOTIFUSE_WP_VERSION',\s*'\K[^']+" notifuse-wp.php)
+          package=$(node -p "require('./package.json').version")
+
+          echo "tag=$VERSION header=$header constant=$constant package.json=$package"
+
+          fail=0
+          for pair in "header:$header" "constant:$constant" "package.json:$package"; do
+            if [ "${pair#*:}" != "$VERSION" ]; then
+              echo "::error::${pair%%:*} is ${pair#*:}, expected $VERSION"
+              fail=1
+            fi
+          done
+
+          if [ "$fail" -ne 0 ]; then
+            echo "Bump the version in notifuse-wp.php (header and NOTIFUSE_WP_VERSION) and package.json to match the tag."
+            exit 1
+          fi
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: sodium
+          coverage: none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      # --no-dev matters: the working tree's vendor/ carries PHPUnit and its
+      # whole dependency graph, none of which belongs in a distributed plugin.
+      - name: Install runtime autoloader
+        run: composer install --no-dev --optimize-autoloader --classmap-authoritative --no-interaction --no-progress
+
+      - name: Build blocks
+        run: |
+          npm ci
+          npm run build
+
+      # Staged by allowlist, not by exclude list. An exclude list silently ships
+      # whatever gets added to the repo later; this only ships what is named.
+      - name: Assemble the plugin zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p "dist/notifuse-wp"
+          cp notifuse-wp.php uninstall.php "dist/notifuse-wp/"
+          cp -R src build vendor "dist/notifuse-wp/"
+
+          # Fail loudly rather than shipping a plugin that fatals on activation.
+          test -f "dist/notifuse-wp/vendor/autoload.php"
+          test -f "dist/notifuse-wp/build/view.js"
+          test -f "dist/notifuse-wp/build/editor.js"
+          test -f "dist/notifuse-wp/src/Block/block.json"
+
+          ( cd dist && zip -rq "../notifuse-wp-${VERSION}.zip" notifuse-wp )
+          unzip -l "notifuse-wp-${VERSION}.zip" | tail -1
+
+      # Release notes come from the matching CHANGELOG section when there is
+      # one, falling back to generated notes. index($0, v) == 1 rather than a
+      # regex match: the heading contains [ and ], which awk would read as a
+      # character class and never match literally.
+      - name: Extract release notes
+        id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          awk -v v="## [${VERSION}]" '
+            index($0, v) == 1 { found = 1; next }
+            found && index($0, "## [") == 1 { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+
+          if [ -s release-notes.md ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No CHANGELOG.md section for ${VERSION}; falling back to generated notes."
+          fi
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [ "${{ steps.notes.outputs.found }}" = "true" ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              "notifuse-wp-${VERSION}.zip" \
+              --title "v${VERSION}" \
+              --notes-file release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              "notifuse-wp-${VERSION}.zip" \
+              --title "v${VERSION}" \
+              --generate-notes
+          fi
