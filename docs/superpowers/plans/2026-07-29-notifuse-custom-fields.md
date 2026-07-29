@@ -25,6 +25,8 @@
 **Run one test:** `npm run test:php -- --filter test_name`
 **Build the block JS:** `npm run build`
 
+`build/` is gitignored and untracked — never `git add` it. Run `npm run build` to verify the JS compiles, but commit only sources.
+
 ---
 
 ## File Structure
@@ -1819,7 +1821,7 @@ Expected: build succeeds, full suite passes.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src/Block/block.json src/Block/render.php src/Block/view.js tests/Block/RenderTest.php build/
+git add src/Block/block.json src/Block/render.php src/Block/view.js tests/Block/RenderTest.php
 git commit -m "feat: render custom string fields and their signed configuration"
 ```
 
@@ -1974,7 +1976,7 @@ Then, in the editor:
 - [ ] **Step 4: Commit**
 
 ```bash
-git add src/Block/edit.js build/
+git add src/Block/edit.js
 git commit -m "feat: add the custom fields panel to the block editor"
 ```
 
