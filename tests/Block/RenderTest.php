@@ -75,4 +75,25 @@ class RenderTest extends WP_UnitTestCase {
 
 		$this->assertStringNotContainsString( '<form', $html );
 	}
+
+	public function test_the_block_style_asset_exists_on_disk(): void {
+		$metadata = json_decode( (string) file_get_contents( NOTIFUSE_WP_DIR . 'src/Block/block.json' ), true );
+
+		$style = (string) ( $metadata['style'] ?? '' );
+		$this->assertStringStartsWith( 'file:', $style, 'block.json must declare a style asset.' );
+
+		$relative = substr( $style, strlen( 'file:' ) );
+		$path     = realpath( NOTIFUSE_WP_DIR . 'src/Block/' . $relative );
+
+		$this->assertNotFalse( $path, "block.json style points at a file that does not exist: {$relative}" );
+
+		// Production builds minify the CSS (no whitespace inside the
+		// declaration), so match loosely rather than on the literal
+		// unminified source string.
+		$this->assertMatchesRegularExpression(
+			'/clip:\s*rect\(\s*1px/',
+			(string) file_get_contents( $path ),
+			'The built stylesheet must contain the honeypot-hiding rule — without it the honeypot is visible to real visitors, who fill it in and are rejected as bots.'
+		);
+	}
 }

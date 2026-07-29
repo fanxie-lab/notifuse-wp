@@ -28,20 +28,10 @@ if ( '' === $notifuse_connection || '' === $notifuse_list ) {
 $notifuse_instance = wp_unique_id( 'notifuse-signup-' );
 $notifuse_style    = 'baseline' === ( $attributes['styleMode'] ?? 'inherit' ) ? ' is-style-baseline' : '';
 
-$notifuse_wrapper = get_block_wrapper_attributes(
-	array(
-		'class'           => 'wp-block-notifuse-signup' . $notifuse_style,
-		'data-connection' => $notifuse_connection,
-		'data-list'       => $notifuse_list,
-		'data-post'       => (string) get_the_ID(),
-		'data-endpoint'   => esc_url_raw( rest_url( 'notifuse/v1/subscribe' ) ),
-	)
-);
-
 /**
  * Render one labelled text field.
  */
-$notifuse_field = static function ( string $name, string $type, string $label, string $placeholder, string $id, bool $required ): void {
+$notifuse_field = static function ( string $name, string $type, string $label, string $placeholder, string $id, bool $required, string $autocomplete ): void {
 	?>
 	<div class="wp-block-notifuse-signup__field">
 		<label for="<?php echo esc_attr( $id ); ?>"><?php echo esc_html( $label ); ?></label>
@@ -50,14 +40,25 @@ $notifuse_field = static function ( string $name, string $type, string $label, s
 			id="<?php echo esc_attr( $id ); ?>"
 			name="<?php echo esc_attr( $name ); ?>"
 			placeholder="<?php echo esc_attr( $placeholder ); ?>"
-			autocomplete="<?php echo 'email' === $type ? 'email' : 'given-name'; ?>"
+			autocomplete="<?php echo esc_attr( $autocomplete ); ?>"
 			<?php echo $required ? 'required' : ''; ?>
 		/>
 	</div>
 	<?php
 };
 ?>
-<div <?php echo wp_kses_data( $notifuse_wrapper ); ?>>
+<div <?php
+// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- get_block_wrapper_attributes() esc_attr()s every value it emits.
+echo get_block_wrapper_attributes(
+	array(
+		'class'           => 'wp-block-notifuse-signup' . $notifuse_style,
+		'data-connection' => $notifuse_connection,
+		'data-list'       => $notifuse_list,
+		'data-post'       => (string) get_the_ID(),
+		'data-endpoint'   => esc_url_raw( rest_url( 'notifuse/v1/subscribe' ) ),
+	)
+);
+?>>
 	<form class="wp-block-notifuse-signup__form" method="post" novalidate>
 		<?php
 		if ( ! empty( $attributes['showFirstName'] ) ) {
@@ -67,7 +68,8 @@ $notifuse_field = static function ( string $name, string $type, string $label, s
 				(string) ( $attributes['firstNameLabel'] ?? '' ),
 				'',
 				$notifuse_instance . '-first',
-				false
+				false,
+				'given-name'
 			);
 		}
 
@@ -78,7 +80,8 @@ $notifuse_field = static function ( string $name, string $type, string $label, s
 				(string) ( $attributes['lastNameLabel'] ?? '' ),
 				'',
 				$notifuse_instance . '-last',
-				false
+				false,
+				'family-name'
 			);
 		}
 
@@ -88,7 +91,8 @@ $notifuse_field = static function ( string $name, string $type, string $label, s
 			(string) ( $attributes['emailLabel'] ?? '' ),
 			(string) ( $attributes['emailPlaceholder'] ?? '' ),
 			$notifuse_instance . '-email',
-			true
+			true,
+			'email'
 		);
 		?>
 
