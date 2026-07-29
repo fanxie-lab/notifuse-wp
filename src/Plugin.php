@@ -48,9 +48,12 @@ class Plugin {
 
 		( new \Notifuse\WP\Admin\SettingsPage( $connections ) )->register();
 
+		$signup_table = new \Notifuse\WP\Storage\SignupTable();
+
 		( new \Notifuse\WP\Admin\SignupsPage(
-			new \Notifuse\WP\Storage\SignupTable(),
-			$connections
+			$signup_table,
+			$connections,
+			new \Notifuse\WP\Storage\Reconciler( $connections, $signup_table )
 		) )->register();
 	}
 

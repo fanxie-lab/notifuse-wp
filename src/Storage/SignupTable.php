@@ -234,6 +234,32 @@ class SignupTable {
 	}
 
 	/**
+	 * Exact row for a connection/list/email pairing, or null.
+	 *
+	 * Distinct from query( [ 'search' => ... ] ), which is a LIKE match and
+	 * would let one address collide with another that merely contains it.
+	 *
+	 * @return array<string, mixed>|null
+	 */
+	public function findByEmail( string $connection_id, string $list_id, string $email ): ?array {
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
+		$row = $wpdb->get_row(
+			$wpdb->prepare(
+				'SELECT * FROM ' . $this->tableName()
+					. ' WHERE connection_id = %s AND list_id = %s AND email_hash = %s',
+				$connection_id,
+				$list_id,
+				self::hashEmail( $email )
+			),
+			ARRAY_A
+		);
+
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
 	 * @param array<string, mixed> $args
 	 * @return array<int, array<string, mixed>>
 	 */

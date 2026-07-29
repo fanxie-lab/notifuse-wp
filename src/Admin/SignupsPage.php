@@ -4,6 +4,7 @@ declare( strict_types=1 );
 namespace Notifuse\WP\Admin;
 
 use Notifuse\WP\Connections\ConnectionRepository;
+use Notifuse\WP\Storage\Reconciler;
 use Notifuse\WP\Storage\SignupTable;
 
 /**
@@ -16,11 +17,50 @@ class SignupsPage {
 
 	public function __construct(
 		private SignupTable $table,
-		private ConnectionRepository $connections
+		private ConnectionRepository $connections,
+		private Reconciler $reconciler
 	) {}
 
 	public function register(): void {
 		add_action( 'admin_menu', array( $this, 'addMenu' ) );
+		add_action( 'admin_post_notifuse_sync', array( $this, 'handleSync' ) );
+	}
+
+	/**
+	 * Pulls current subscription statuses from Notifuse for one
+	 * connection/list pairing and redirects back with a summary notice.
+	 */
+	public function handleSync(): void {
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You are not allowed to do this.', 'notifuse-wp' ) );
+		}
+
+		check_admin_referer( 'notifuse_sync' );
+
+		$connection_id = isset( $_POST['connection_id'] ) ? sanitize_text_field( wp_unslash( $_POST['connection_id'] ) ) : '';
+		$list_id       = isset( $_POST['list_id'] ) ? sanitize_text_field( wp_unslash( $_POST['list_id'] ) ) : '';
+
+		$result = $this->reconciler->reconcile( $connection_id, $list_id );
+
+		$message = '' !== $result['error']
+			? $result['error']
+			: sprintf(
+				/* translators: 1: contacts scanned, 2: rows updated. */
+				__( 'Scanned %1$d contacts, updated %2$d.', 'notifuse-wp' ),
+				$result['scanned'],
+				$result['updated']
+			);
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'            => self::MENU_SLUG,
+					'notifuse_notice' => rawurlencode( $message ),
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
 	}
 
 	/**
@@ -60,6 +100,26 @@ class SignupsPage {
 			<p class="description">
 				<?php esc_html_e( 'Signups captured by this site. Deleting a row here removes only the WordPress record — it never deletes the contact in Notifuse.', 'notifuse-wp' ); ?>
 			</p>
+
+			<?php if ( isset( $_GET['notifuse_notice'] ) ) : ?>
+				<div class="notice notice-info"><p>
+					<?php echo esc_html( rawurldecode( sanitize_text_field( wp_unslash( $_GET['notifuse_notice'] ) ) ) ); ?>
+				</p></div>
+			<?php endif; ?>
+
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="margin:1em 0">
+				<input type="hidden" name="action" value="notifuse_sync" />
+				<?php wp_nonce_field( 'notifuse_sync' ); ?>
+				<select name="connection_id">
+					<?php foreach ( $this->connections->all() as $connection ) : ?>
+						<option value="<?php echo esc_attr( $connection->id ); ?>">
+							<?php echo esc_html( $connection->label ); ?>
+						</option>
+					<?php endforeach; ?>
+				</select>
+				<input type="text" name="list_id" placeholder="<?php esc_attr_e( 'List ID', 'notifuse-wp' ); ?>" required />
+				<?php submit_button( __( 'Sync now', 'notifuse-wp' ), 'secondary', 'submit', false ); ?>
+			</form>
 
 			<form method="get">
 				<input type="hidden" name="page" value="<?php echo esc_attr( self::MENU_SLUG ); ?>" />
