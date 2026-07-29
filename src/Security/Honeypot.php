@@ -27,13 +27,19 @@ class Honeypot {
 			return true;
 		}
 
-		$now = $now ?? time();
+		$now     = $now ?? time();
+		$elapsed = $now - $rendered_at;
 
-		// A timestamp from the future means it was tampered with.
-		if ( $rendered_at > $now ) {
-			return true;
+		// The timestamp is stamped by the visitor's browser so that it survives
+		// full-page caching, which means an ordinary fast clock puts it in the
+		// future. We cannot measure dwell time in that case, so fail OPEN rather
+		// than turn a real person away — the honeypot field and the per-IP rate
+		// limiter still apply. The time-trap was never a barrier against a
+		// determined bot, since this value is forgeable in either direction.
+		if ( $elapsed < 0 ) {
+			return false;
 		}
 
-		return ( $now - $rendered_at ) < self::MIN_SECONDS;
+		return $elapsed < self::MIN_SECONDS;
 	}
 }
