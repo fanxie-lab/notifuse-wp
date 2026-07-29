@@ -52,10 +52,12 @@ class SignupTableTest extends WP_UnitTestCase {
 	}
 
 	public function test_install_is_idempotent(): void {
+		$this->table->record( $this->row() );
+
 		$this->table->install();
 		$this->table->install();
 
-		$this->assertSame( 0, $this->table->count() );
+		$this->assertSame( 1, $this->table->count(), 'install() must not drop existing data.' );
 	}
 
 	public function test_record_returns_an_id_and_stores_the_row(): void {
@@ -87,6 +89,27 @@ class SignupTableTest extends WP_UnitTestCase {
 		$this->assertSame( $first, $second );
 		$this->assertSame( 1, $this->table->count() );
 		$this->assertSame( 'active', $this->table->find( $first )['status'] );
+	}
+
+	public function test_a_later_failed_submission_does_not_erase_a_known_status(): void {
+		$id = $this->table->record( $this->row( array( 'status' => 'active' ) ) );
+
+		$this->table->record(
+			$this->row(
+				array(
+					'status'       => null,
+					'submit_state' => 'failed',
+					'last_error'   => 'Could not reach the Notifuse server',
+				)
+			)
+		);
+
+		$stored = $this->table->find( $id );
+
+		$this->assertSame( 1, $this->table->count() );
+		$this->assertSame( 'active', $stored['status'], 'A failed re-submission must not erase a known status.' );
+		$this->assertSame( 'failed', $stored['submit_state'] );
+		$this->assertStringContainsString( 'Could not reach', $stored['last_error'] );
 	}
 
 	public function test_the_same_email_on_a_different_list_is_a_separate_row(): void {

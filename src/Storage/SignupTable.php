@@ -129,12 +129,20 @@ class SignupTable {
 		$column_sql = '`' . implode( '`, `', $columns ) . '`';
 
 		// Everything except created_at is refreshed when the row already exists.
+		// status and synced_at are COALESCEd: a re-record that does not know the
+		// status (a failed delivery, or a repeat signup) must not erase what
+		// Notifuse previously told us. See spec section 8.
+		$preserve = array( 'status', 'synced_at' );
+
 		$updates = array();
 		foreach ( $columns as $column ) {
 			if ( 'created_at' === $column ) {
 				continue;
 			}
-			$updates[] = "`{$column}` = VALUES(`{$column}`)";
+
+			$updates[] = in_array( $column, $preserve, true )
+				? "`{$column}` = COALESCE(VALUES(`{$column}`), `{$column}`)"
+				: "`{$column}` = VALUES(`{$column}`)";
 		}
 
 		$sql = sprintf(
@@ -146,9 +154,7 @@ class SignupTable {
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL
-		$result = array() === $params
-			? $wpdb->query( $sql )
-			: $wpdb->query( $wpdb->prepare( $sql, $params ) );
+		$result = $wpdb->query( $wpdb->prepare( $sql, $params ) );
 
 		if ( false === $result ) {
 			return 0;
@@ -217,7 +223,7 @@ class SignupTable {
 			: 'created_at';
 		$order = strtoupper( (string) ( $args['order'] ?? 'DESC' ) ) === 'ASC' ? 'ASC' : 'DESC';
 
-		$per_page = max( 1, (int) ( $args['per_page'] ?? 20 ) );
+		$per_page = min( 500, max( 1, (int) ( $args['per_page'] ?? 20 ) ) );
 		$page     = max( 1, (int) ( $args['page'] ?? 1 ) );
 
 		$sql      = "SELECT * FROM {$this->tableName()} {$where} ORDER BY `{$orderby}` {$order} LIMIT %d OFFSET %d";
@@ -262,7 +268,7 @@ class SignupTable {
 			array( '%d' )
 		);
 
-		return false !== $result;
+		return is_int( $result ) && $result > 0;
 	}
 
 	public function delete( int $id ): bool {
