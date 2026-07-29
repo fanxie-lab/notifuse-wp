@@ -9,6 +9,7 @@ use Notifuse\WP\Connections\Encryption;
 use Notifuse\WP\Rest\SubscribeController;
 use Notifuse\WP\Security\Honeypot;
 use Notifuse\WP\Storage\SignupTable;
+use Notifuse\WP\Subscribe\FieldSignature;
 use WP_REST_Request;
 use WP_UnitTestCase;
 
@@ -169,5 +170,48 @@ class SubscribeControllerTest extends WP_UnitTestCase {
 
 		$this->assertArrayHasKey( 'message', $response->get_data() );
 		$this->assertNotSame( '', $response->get_data()['message'] );
+	}
+
+	public function test_only_valid_slot_keys_survive_sanitisation(): void {
+		$request = $this->request(
+			array(
+				'custom' => array(
+					'custom_string_1' => '  Acme  ',
+					'custom_number_1' => '42',
+					'evil'            => 'x',
+				),
+			)
+		);
+
+		$response = rest_get_server()->dispatch( $request );
+
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertSame(
+			array( 'custom_string_1' => 'Acme' ),
+			$request->get_param( 'custom' )
+		);
+	}
+
+	public function test_a_missing_custom_object_still_returns_the_standard_shape(): void {
+		$response = rest_get_server()->dispatch( $this->request() );
+
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertArrayHasKey( 'outcome', $response->get_data() );
+		$this->assertArrayHasKey( 'message', $response->get_data() );
+	}
+
+	public function test_the_signed_document_is_not_rewritten_by_sanitisation(): void {
+		$document = '[{"s":"custom_string_1","r":true}]';
+
+		$request = $this->request(
+			array( FieldSignature::FIELDS_INPUT => $document )
+		);
+
+		rest_get_server()->dispatch( $request );
+
+		$this->assertSame(
+			$document,
+			$request->get_param( FieldSignature::FIELDS_INPUT )
+		);
 	}
 }

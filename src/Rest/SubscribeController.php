@@ -5,6 +5,8 @@ namespace Notifuse\WP\Rest;
 
 use Notifuse\WP\Security\Honeypot;
 use Notifuse\WP\Security\RateLimiter;
+use Notifuse\WP\Subscribe\CustomFields;
+use Notifuse\WP\Subscribe\FieldSignature;
 use Notifuse\WP\Subscribe\OutcomeResolver;
 use Notifuse\WP\Subscribe\SubscribeService;
 use WP_REST_Request;
@@ -80,6 +82,44 @@ class SubscribeController {
 						'default'           => 0,
 						'sanitize_callback' => 'absint',
 					),
+					'custom'                        => array(
+						'type'              => 'object',
+						'default'           => array(),
+						'sanitize_callback' => static function ( $value ): array {
+							if ( ! is_array( $value ) ) {
+								return array();
+							}
+
+							$clean = array();
+							foreach ( $value as $key => $item ) {
+								if ( ! CustomFields::isSlot( (string) $key ) || ! is_scalar( $item ) ) {
+									continue;
+								}
+
+								$clean[ (string) $key ] = sanitize_text_field( (string) $item );
+							}
+
+							return $clean;
+						},
+					),
+					FieldSignature::FIELDS_INPUT    => array(
+						'type'    => 'string',
+						'default' => '',
+						// No sanitize_callback on purpose: this is canonical
+						// JSON whose bytes must reach the HMAC verbatim, and
+						// sanitize_text_field() would rewrite them into a
+						// guaranteed mismatch. No validate_callback either --
+						// a failing one short-circuits to core's 400 shape
+						// before handle() runs, breaking the always-200
+						// contract this endpoint promises the block. The value
+						// is only ever hashed and json_decode()d, never
+						// rendered, and FieldSignature caps its length.
+					),
+					FieldSignature::SIGNATURE_INPUT => array(
+						'type'              => 'string',
+						'default'           => '',
+						'sanitize_callback' => 'sanitize_text_field',
+					),
 				),
 			)
 		);
@@ -108,12 +148,15 @@ class SubscribeController {
 
 		$result = $this->service->subscribe(
 			array(
-				'connection_id'  => (string) $request->get_param( 'connection_id' ),
-				'list_id'        => (string) $request->get_param( 'list_id' ),
-				'email'          => (string) $request->get_param( 'email' ),
-				'first_name'     => (string) $request->get_param( 'first_name' ),
-				'last_name'      => (string) $request->get_param( 'last_name' ),
-				'source_post_id' => (int) $request->get_param( 'post_id' ),
+				'connection_id'    => (string) $request->get_param( 'connection_id' ),
+				'list_id'          => (string) $request->get_param( 'list_id' ),
+				'email'            => (string) $request->get_param( 'email' ),
+				'first_name'       => (string) $request->get_param( 'first_name' ),
+				'last_name'        => (string) $request->get_param( 'last_name' ),
+				'source_post_id'   => (int) $request->get_param( 'post_id' ),
+				'custom'           => (array) $request->get_param( 'custom' ),
+				'fields_document'  => (string) $request->get_param( FieldSignature::FIELDS_INPUT ),
+				'fields_signature' => (string) $request->get_param( FieldSignature::SIGNATURE_INPUT ),
 			)
 		);
 
